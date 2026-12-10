@@ -53,6 +53,21 @@ Community providers (outside the built-in set) ship as [packs](README.md#communi
 - CI must pass: frontend typecheck/tests, Rust fmt/clippy/tests, version consistency.
 - For behavior changes, document the behavior in the PR description and relevant Rustdoc comments.
 
+### Release intent label
+
+Every PR must carry **exactly one** `release:*` label. Pick the one that
+matches the change:
+
+- `release:none` — no user-visible behavior or supported-contract change (docs, tests, CI, tooling, upkeep).
+- `release:patch` — backward-compatible fix or maintenance (bug, security, performance, existing-behavior polish).
+- `release:minor` — backward-compatible new capability (new provider, data source, feature, optional setting).
+- `release:major` — a breaking change to a supported external contract (manifest, import/export, external interface).
+
+Normal PRs do **not** change the application version. The version is bumped
+once in a dedicated release-prep PR, and that PR's label must match the exact
+version step. Full rules, the version-calculation examples, and the release
+procedure are in [`VERSIONING.md`](VERSIONING.md).
+
 ## Reporting vulnerabilities
 
 Please don't open public issues for security reports — use [private security advisories](https://github.com/Aswellle/TokenOwl/security/advisories/new) (see [SECURITY.md](SECURITY.md)).

@@ -96,6 +96,13 @@ cargo clippy -- -D warnings
 - `docs/IMPLEMENTATION-STATUS.md` / `docs/IMPLEMENTATION-GAP.md`: verified status and requirement-by-requirement matrix.
 - `docs/02-技术架构.md` / `docs/06-安全隐私测试与发布.md`: layer boundaries and security/QA requirements.
 
+## Versioning
+
+- The application version has one source: `apps/desktop/package.json`. `tauri.conf.json` must keep `"version": "../package.json"`; `Cargo.toml` (`[package].version`) and the `tokenowl` entry in `Cargo.lock` must match it. Never write a literal version into the Tauri config.
+- Stable releases follow strict SemVer `MAJOR.MINOR.PATCH` (tag `vX.Y.Z`). Versioning, the PATCH/MINOR/MAJOR boundaries, and the release procedure live in [`VERSIONING.md`](VERSIONING.md) — that file is authoritative; keep it in sync with the rules.
+- Every PR carries exactly one `release:none` / `release:patch` / `release:minor` / `release:major` label. Normal PRs do not bump the version; a dedicated release-prep PR does, and its label must match the numeric delta.
+- Rules are machine-checked by `scripts/version-policy.mjs` (`check`, `next`, `validate-pr`, `validate-release`), tested by `scripts/version-policy.test.mjs`, and enforced by `ci-version.yml` and `release.yml`. Change a rule only by updating `VERSIONING.md`, the script and the tests together.
+
 ## Runtime/Tooling Preferences
 
 - pnpm `10.33.2` (CI-pinned; `corepack enable` per README). Single lockfile: root `pnpm-lock.yaml` — there is no root `package.json` and no `package-lock.json`. CI installs with `--frozen-lockfile` from `apps/desktop/`.

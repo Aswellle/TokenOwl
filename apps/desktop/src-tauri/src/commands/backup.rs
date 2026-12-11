@@ -177,9 +177,12 @@ fn validate_import_entry(
     let mut usage = entry.usage_endpoint.clone();
     let mut balance = entry.balance_endpoint.clone();
     let label = entry.label.trim();
-    if label.is_empty() || label.chars().count() > 64 {
+    if label.is_empty() || label.chars().count() > super::accounts::MAX_ACCOUNT_LABEL_CHARS {
         importable = false;
-        reason = Some("label must be 1-64 characters".to_owned());
+        reason = Some(format!(
+            "label must be 1-{} characters",
+            super::accounts::MAX_ACCOUNT_LABEL_CHARS
+        ));
     }
     if entry.provider_id == "generic.openai_compatible" {
         if let Err(error) = super::accounts::validate_user_base_url(&entry.base_url) {

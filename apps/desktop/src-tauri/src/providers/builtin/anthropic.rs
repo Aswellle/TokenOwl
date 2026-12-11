@@ -321,9 +321,23 @@ fn ratelimit_snapshots(
         let (Some(limit), Some(remaining)) = (limit, remaining) else {
             continue;
         };
+        // Header values are provider-controlled: `"NaN"`, `"inf"` and absurd
+        // magnitudes all parse as `f64`, but a non-finite or out-of-range
+        // figure would persist into snapshots/history and can break the JSON
+        // IPC contract downstream. Reject anything outside the same bounds
+        // the JSON field parsers enforce; a bad pair is skipped, not guessed.
         let (Ok(limit), Ok(remaining)) = (limit.parse::<f64>(), remaining.parse::<f64>()) else {
             continue;
         };
+        let (Some(limit), Some(remaining)) = (
+            crate::domain::provider::bounded_number(limit),
+            crate::domain::provider::bounded_number(remaining),
+        ) else {
+            continue;
+        };
+        if limit <= 0.0 || remaining < 0.0 {
+            continue;
+        }
         let mut snapshot = QuotaSnapshot::unknown();
         snapshot.id = Some(format!("anthropic-{tag}"));
         snapshot.metric_id = Some(format!("ratelimit-{tag}"));
@@ -530,6 +544,54 @@ mod tests {
             weekly.window.as_ref().and_then(|w| w.duration_seconds),
             Some(7 * 86_400)
         );
+    }
+
+    /// Provider-controlled header text must never become a non-finite or
+    /// out-of-range quota figure: `"NaN"`/`"inf"` parse as `f64`, and an
+    /// infinity would survive `SQLite` and break the JSON IPC contract.
+    #[test]
+    fn non_finite_or_absurd_header_values_are_rejected() {
+        for (limit, remaining) in [
+            ("NaN", "1"),
+            ("1", "NaN"),
+            ("inf", "1"),
+            ("1", "inf"),
+            ("1e300", "1"),
+            ("1", "1e300"),
+            ("0", "0"),
+            ("-1", "0"),
+            ("100", "-5"),
+        ] {
+            let headers = BTreeMap::from([
+                (
+                    "anthropic-ratelimit-tokens-limit".to_owned(),
+                    limit.to_owned(),
+                ),
+                (
+                    "anthropic-ratelimit-tokens-remaining".to_owned(),
+                    remaining.to_owned(),
+                ),
+            ]);
+            assert!(
+                ratelimit_snapshots(&headers, 1_790_000_000).is_empty(),
+                "limit={limit} remaining={remaining} must be skipped"
+            );
+        }
+        // A zero remaining (fully consumed) is valid and must still map.
+        let exhausted = BTreeMap::from([
+            (
+                "anthropic-ratelimit-tokens-limit".to_owned(),
+                "100".to_owned(),
+            ),
+            (
+                "anthropic-ratelimit-tokens-remaining".to_owned(),
+                "0".to_owned(),
+            ),
+        ]);
+        let snapshots = ratelimit_snapshots(&exhausted, 1_790_000_000);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].remaining, Some(0.0));
+        assert_eq!(snapshots[0].used, Some(100.0));
     }
 
     #[test]

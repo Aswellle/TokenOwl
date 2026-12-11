@@ -791,6 +791,31 @@ mod tests {
         assert!(matches!(error, CommandError::InvalidInput(_)));
     }
 
+    /// The create path and the import preview must agree on the label bound:
+    /// an over-long label is refused before anything reaches `SQLite`.
+    #[test]
+    fn account_labels_are_bounded_at_create_like_the_import_preview() {
+        let input = |label: &str| GenericOpenAiAccountInput {
+            provider_id: "generic.openai_compatible".to_owned(),
+            label: label.to_owned(),
+            base_url: "https://provider.test/v1".to_owned(),
+            api_key: "key".to_owned(),
+            quota_endpoint: None,
+            usage_endpoint: None,
+            balance_endpoint: None,
+            lan_consent_token: None,
+            api_format: None,
+        };
+        let at_limit = "界".repeat(crate::commands::accounts::MAX_ACCOUNT_LABEL_CHARS);
+        assert!(
+            resolve_new_account(&input(&at_limit), None).is_ok(),
+            "a label exactly at the limit is accepted (counted in characters)"
+        );
+        let over = format!("{at_limit}界");
+        let error = resolve_new_account(&input(&over), None).expect_err("over-long label");
+        assert!(matches!(error, CommandError::InvalidInput(_)));
+    }
+
     #[test]
     fn endpoint_defaults_apply_only_when_nothing_else_is_configured() {
         let input = |quota: Option<&str>, usage: Option<&str>, balance: Option<&str>| {
@@ -1051,6 +1076,18 @@ capability:
         }
     }
 
+    /// The plaintext-HTTP exception keys on loopback; an IPv4-mapped loopback
+    /// address is still this machine and must not be refused as "remote".
+    #[test]
+    fn mapped_ipv4_loopback_hosts_are_loopback() {
+        for host in ["::1", "127.0.0.1", "[::1]", "localhost", "::ffff:127.0.0.1"] {
+            assert!(is_loopback_host(host), "`{host}` should be loopback");
+        }
+        for host in ["::ffff:192.168.1.10", "10.0.0.5", "api.openai.com"] {
+            assert!(!is_loopback_host(host), "`{host}` is not loopback");
+        }
+    }
+
     #[test]
     fn private_ranges_are_lan() {
         for host in [
@@ -1188,6 +1225,23 @@ capability:
                 .authorize(target, Some("not-a-token"), now + 1)
                 .is_err()
         );
+    }
+
+    /// A poisoned consent ledger must degrade to a normal authorization flow,
+    /// not a panic that makes every future LAN account creation impossible.
+    #[test]
+    fn a_poisoned_consent_ledger_still_authorizes() {
+        let ledger = LanConsentLedger::default();
+        let issued = Arc::clone(&ledger.issued);
+        let _ = std::thread::spawn(move || {
+            let _guard = issued.lock().expect("lock for poisoning");
+            panic!("poison the consent ledger");
+        })
+        .join();
+
+        let target = "https://10.0.0.5/v1";
+        let token = ledger.begin(target, 1_000);
+        assert!(ledger.authorize(target, Some(&token), 1_001).is_ok());
     }
 
     #[test]

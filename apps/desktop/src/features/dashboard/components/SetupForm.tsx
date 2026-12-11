@@ -518,6 +518,9 @@ export function SetupForm({
             onChange={(event) => setLabel(event.currentTarget.value)}
             placeholder={copy.form.labelPlaceholder}
             autoComplete="off"
+            // Matches the backend's 64-character bound; keeping the cap in the
+            // input avoids a server-side rejection after a long paste.
+            maxLength={64}
             required
           />
         </div>

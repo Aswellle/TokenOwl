@@ -13,11 +13,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub struct RecordingServer {
     pub base_url: String,
     pub paths: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Arrival time of each accepted request, in accept order. Concurrency is
+    /// proven by overlapping arrival windows, not by a wall-clock total that
+    /// a loaded machine can inflate into a false failure.
+    #[allow(dead_code)] // only the concurrency test reads the timeline
+    pub arrivals: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+    /// Time each response finished writing, in completion order.
+    #[allow(dead_code)] // only the concurrency test reads the timeline
+    pub sends: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
 }
 
 impl RecordingServer {
     pub fn requested_paths(&self) -> Vec<String> {
         self.paths.lock().expect("paths lock").clone()
+    }
+
+    #[allow(dead_code)] // only the concurrency test reads the timeline
+    pub fn request_arrivals(&self) -> Vec<std::time::Instant> {
+        self.arrivals.lock().expect("arrivals lock").clone()
+    }
+
+    #[allow(dead_code)] // only the concurrency test reads the timeline
+    pub fn response_sends(&self) -> Vec<std::time::Instant> {
+        self.sends.lock().expect("sends lock").clone()
     }
 }
 
@@ -35,8 +53,12 @@ pub fn spawn_router(route: impl Fn(&str) -> (String, String) + Send + 'static) -
     let addr = listener.local_addr().expect("local address");
     let hits = Arc::new(AtomicUsize::new(0));
     let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let arrivals: Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Arc::default();
+    let sends: Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Arc::default();
     let counter = Arc::clone(&hits);
     let seen = Arc::clone(&paths);
+    let accepted_at = Arc::clone(&arrivals);
+    let sent_at = Arc::clone(&sends);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else {
@@ -52,14 +74,24 @@ pub fn spawn_router(route: impl Fn(&str) -> (String, String) + Send + 'static) -
                 .unwrap_or_default()
                 .to_owned();
             seen.lock().expect("paths lock").push(path.clone());
+            accepted_at
+                .lock()
+                .expect("arrivals lock")
+                .push(std::time::Instant::now());
             let (response, _) = route(&path);
             let _ = stream.write_all(response.as_bytes());
             let _ = stream.flush();
+            sent_at
+                .lock()
+                .expect("sends lock")
+                .push(std::time::Instant::now());
         }
     });
     RecordingServer {
         base_url: format!("http://{addr}"),
         paths,
+        arrivals,
+        sends,
     }
 }
 
@@ -75,8 +107,12 @@ pub fn spawn_delayed_router(
     let addr = listener.local_addr().expect("local address");
     let hits = Arc::new(AtomicUsize::new(0));
     let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let arrivals: Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Arc::default();
+    let sends: Arc<std::sync::Mutex<Vec<std::time::Instant>>> = Arc::default();
     let counter = Arc::clone(&hits);
     let seen = Arc::clone(&paths);
+    let accepted_at = Arc::clone(&arrivals);
+    let sent_at = Arc::clone(&sends);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else {
@@ -92,7 +128,12 @@ pub fn spawn_delayed_router(
                 .unwrap_or_default()
                 .to_owned();
             seen.lock().expect("paths lock").push(path.clone());
+            accepted_at
+                .lock()
+                .expect("arrivals lock")
+                .push(std::time::Instant::now());
             let (response, delay) = route(&path);
+            let sent_at = Arc::clone(&sent_at);
             // One thread per connection: a delayed response must not block the
             // server's next accept, or the test would measure the fixture's
             // serialization instead of the adapter's concurrency.
@@ -100,12 +141,18 @@ pub fn spawn_delayed_router(
                 std::thread::sleep(delay);
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
+                sent_at
+                    .lock()
+                    .expect("sends lock")
+                    .push(std::time::Instant::now());
             });
         }
     });
     RecordingServer {
         base_url: format!("http://{addr}"),
         paths,
+        arrivals,
+        sends,
     }
 }
 

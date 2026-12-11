@@ -323,8 +323,22 @@ fn independent_endpoints_run_concurrently_and_keep_their_order() {
         result.snapshots.snapshots[1].metric_id.as_deref(),
         Some("usage")
     );
+    // Prove overlap from the server's own timeline: the second request must
+    // arrive before the first response is sent. A total-elapsed bound turned
+    // into a false failure whenever the machine was busy (the same code took
+    // 1.7 s under a concurrent e2e run), while a serial implementation cannot
+    // satisfy this ordering at all.
+    let arrivals = server.request_arrivals();
+    let sends = server.response_sends();
+    assert_eq!(arrivals.len(), 2, "both endpoints contacted");
+    assert!(!sends.is_empty(), "at least one response was sent");
     assert!(
-        elapsed < Duration::from_millis(750),
-        "two 400 ms endpoints must overlap (took {elapsed:?})"
+        arrivals[1] < sends[0],
+        "requests must overlap: second arrived {:?} after the first response was sent",
+        arrivals[1].saturating_duration_since(sends[0])
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "concurrent requests must not hang (took {elapsed:?})"
     );
 }

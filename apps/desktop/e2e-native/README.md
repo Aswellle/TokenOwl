@@ -38,6 +38,12 @@ The fixture also sets `WEBVIEW2_USER_DATA_FOLDER` and a per-run
 `--remote-debugging-port`. `USERPROFILE` is deliberately left alone: WebView2
 derives part of its environment from it and stops exposing CDP when it moves.
 
+The single-instance plugin keys on the app identifier, so **no other TokenOwl
+instance may be running** during the suite — an installed release build counts
+too. Otherwise the freshly launched test process hands off to it and exits,
+and every test fails to attach. `single-instance.spec.ts` deliberately launches
+a second copy to assert the handoff.
+
 The release updater is compiled out of debug builds, so a native run never
 fetches `latest.json` from the production release — one full suite used to
 add roughly sixty phantom downloads to the release counter.

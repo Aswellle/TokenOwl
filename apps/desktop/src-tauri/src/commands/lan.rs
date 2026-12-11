@@ -98,19 +98,23 @@ impl LanConsentLedger {
 /// The user's explicitly trusted LAN targets (managed, revocable, see the
 /// `lan_trust_*` commands) bypass the per-creation prompt; everything else
 /// still demands the one-time token.
+/// Returns whether the target is a local-network destination. The caller
+/// persists that answer with the account so the runtime host guard can tell
+/// an approved LAN target from a hostname that only later resolves inward.
 pub(super) fn authorize_lan_target(
     ledger: &LanConsentLedger,
     trusted: &[String],
     target: &str,
     token: Option<&str>,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     if !resolves_to_lan(target) {
-        return Ok(());
+        return Ok(false);
     }
     if trusted.iter().any(|entry| entry == target) {
-        return Ok(());
+        return Ok(true);
     }
-    ledger.authorize(target, token, unix_seconds())
+    ledger.authorize(target, token, unix_seconds())?;
+    Ok(true)
 }
 
 /// Tells the setup form whether a candidate account points at the LAN.
@@ -119,6 +123,75 @@ pub(super) fn authorize_lan_target(
 /// consent prompt. Classification lives in Rust because the webview has no
 /// network stack and must not grow one just to parse a host. DNS resolution
 /// is blocking, so it runs off the main thread via `spawn_blocking`.
+/// Detects the DNS-rebinding direction at request time: a hostname that was
+/// not approved as a LAN target at creation must not now resolve to a private,
+/// loopback or link-local address. Literal IPs cannot rebind, and a URL on the
+/// user's explicit trust list is already approved.
+///
+/// This is a pre-flight check, not connection pinning: the transport resolves
+/// independently, so a DNS answer that flips between this check and the
+/// connection remains theoretically possible. It closes the practical
+/// "public at creation, private at refresh" path, which is the one an
+/// attacker-controlled record can exploit.
+pub(super) fn rebinding_violation(
+    config: &crate::domain::provider::OpenAiCompatibleConfig,
+    trusted: &[String],
+) -> Option<String> {
+    use std::net::ToSocketAddrs as _;
+
+    if config.allow_private_network == Some(true)
+        || trusted.iter().any(|entry| entry == &config.base_url)
+    {
+        return None;
+    }
+    let host = url::Url::parse(config.base_url.trim())
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))?;
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        // A literal address cannot be rebound. Its creation path already ran
+        // the LAN gate, so refusing it here would break existing gateways
+        // without adding any protection.
+        return None;
+    }
+    let lookup = host.trim_start_matches('[').trim_end_matches(']');
+    let addresses: Vec<std::net::IpAddr> = (lookup, 0)
+        .to_socket_addrs()
+        .ok()?
+        .map(|address| address.ip())
+        .collect();
+    host_resolves_to_lan(&addresses).then(|| {
+        format!(
+            "`{lookup}` resolved to a local-network address but was not approved as a LAN target; \
+             re-create the account and confirm the LAN notice"
+        )
+    })
+}
+
+/// Runs the blocking classification off the async workers and maps a
+/// violation onto a structured provider error.
+pub(crate) async fn ensure_host_policy(
+    config: &crate::domain::provider::OpenAiCompatibleConfig,
+    trusted: Vec<String>,
+) -> Result<(), crate::domain::provider::ProviderError> {
+    let config = config.clone();
+    let violation =
+        tauri::async_runtime::spawn_blocking(move || rebinding_violation(&config, &trusted))
+            .await
+            .map_err(|error| {
+                crate::domain::provider::ProviderError::new(
+                    crate::domain::provider::ProviderErrorKind::ConfigInvalid,
+                    format!("host policy check failed: {error}"),
+                )
+            })?;
+    match violation {
+        Some(message) => Err(crate::domain::provider::ProviderError::new(
+            crate::domain::provider::ProviderErrorKind::ConfigInvalid,
+            message,
+        )),
+        None => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub async fn account_target_is_lan(base_url: String) -> bool {
     let trimmed = base_url.trim().to_owned();
@@ -132,7 +205,7 @@ pub async fn account_target_is_lan(base_url: String) -> bool {
 /// trimmed base URL, revocable at any time.
 pub(super) const LAN_TRUST_SETTING_KEY: &str = "lan_trust_targets";
 
-pub(super) fn load_lan_trusts(repository: &LocalRepository) -> Result<Vec<String>, CommandError> {
+pub(crate) fn load_lan_trusts(repository: &LocalRepository) -> Result<Vec<String>, CommandError> {
     match repository.get_setting(LAN_TRUST_SETTING_KEY)? {
         None => Ok(Vec::new()),
         Some(value) => Ok(serde_json::from_value(value).map_err(StorageError::from)?),

@@ -525,6 +525,10 @@ impl ProviderManifest {
                 Some(crate::domain::provider::WireFormat::OpenAiCompatible) | None => None,
                 Some(format) => Some(format.as_str().to_owned()),
             },
+            // A manifest never ships LAN consent; a user-supplied gateway
+            // host is approved on the account creation path and overwritten
+            // there.
+            allow_private_network: None,
         }
     }
 }

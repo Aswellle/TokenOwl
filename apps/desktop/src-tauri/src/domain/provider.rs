@@ -580,6 +580,14 @@ pub struct OpenAiCompatibleConfig {
     /// id prefix through [`Self::effective_api_format`].
     #[serde(default)]
     pub api_format: Option<String>,
+    /// Whether the user approved this target as a local-network destination
+    /// (`Some(true)`) or explicitly did not (`Some(false)`). `None` marks a
+    /// row written before the field existed: the runtime host guard treats it
+    /// as unapproved but still honours a literal IP, which cannot rebind.
+    /// Persisted with the rest of `config_json`, so no schema migration is
+    /// needed.
+    #[serde(default)]
+    pub allow_private_network: Option<bool>,
 }
 
 impl Default for OpenAiCompatibleConfig {
@@ -620,6 +628,7 @@ impl OpenAiCompatibleConfig {
             },
             field_mappings: None,
             api_format: None,
+            allow_private_network: None,
         }
     }
 

@@ -244,6 +244,12 @@ pub async fn account_endpoint_test(
             .ok_or_else(|| CommandError::InvalidInput("provider not found".to_owned()))?;
         (account, config)
     };
+    // The endpoint test sends the real key; apply the same rebinding guard as
+    // the refresh path before any request is built.
+    let trusted = super::load_lan_trusts(&runtime.repository()?).unwrap_or_default();
+    super::ensure_host_policy(&config, trusted)
+        .await
+        .map_err(CommandError::Provider)?;
     let started = Instant::now();
     let probes = match config.effective_wire_format() {
         WireFormat::OpenAiCompatible => {

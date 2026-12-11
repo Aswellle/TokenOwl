@@ -1282,7 +1282,7 @@ capability:
     fn authorize_lan_target_fails_closed_for_local_targets() {
         let ledger = LanConsentLedger::default();
         assert!(
-            authorize_lan_target(&ledger, &[], "https://8.8.8.8/v1", None).is_ok(),
+            !authorize_lan_target(&ledger, &[], "https://8.8.8.8/v1", None).expect("public"),
             "public targets never need a token"
         );
         assert!(
@@ -1291,7 +1291,40 @@ capability:
         );
         let token = ledger.begin("https://192.168.0.20/v1", unix_seconds());
         assert!(
-            authorize_lan_target(&ledger, &[], "https://192.168.0.20/v1", Some(&token)).is_ok()
+            authorize_lan_target(&ledger, &[], "https://192.168.0.20/v1", Some(&token))
+                .expect("confirmed"),
+            "a confirmed LAN target reports the approval back to the caller"
+        );
+    }
+
+    /// The request-time guard closes the rebinding direction: an unapproved
+    /// hostname that resolves to loopback/LAN is refused, while a literal
+    /// address (which cannot rebind) and an approved target are allowed.
+    #[test]
+    fn rebinding_guard_rejects_unapproved_dns_hosts_that_resolve_inward() {
+        let config = |url: &str| OpenAiCompatibleConfig::new("custom.x", "X", url);
+        assert!(
+            rebinding_violation(&config("http://localhost:4000/v1"), &[]).is_some(),
+            "an unapproved name resolving to loopback is the rebinding case"
+        );
+        assert!(
+            rebinding_violation(&config("http://127.0.0.1:4000/v1"), &[]).is_none(),
+            "a literal loopback address cannot be rebound"
+        );
+        assert!(
+            rebinding_violation(&config("https://8.8.8.8/v1"), &[]).is_none(),
+            "a public literal address is fine"
+        );
+        let mut approved = config("http://localhost:4000/v1");
+        approved.allow_private_network = Some(true);
+        assert!(
+            rebinding_violation(&approved, &[]).is_none(),
+            "creation-time consent keeps the gateway usable"
+        );
+        let trusted = vec!["http://localhost:4000/v1".to_owned()];
+        assert!(
+            rebinding_violation(&config("http://localhost:4000/v1"), &trusted).is_none(),
+            "the persisted trust list is equivalent to consent"
         );
     }
 

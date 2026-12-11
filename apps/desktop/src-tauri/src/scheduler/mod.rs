@@ -44,17 +44,26 @@ pub async fn refresh_account(
         ProviderError::new(ProviderErrorKind::ConfigInvalid, "provider not found")
     })?;
     repository.mark_refresh_started(account_id, started_at)?;
-    let fetched = match config.effective_wire_format() {
-        crate::domain::provider::WireFormat::Anthropic => {
-            native_fetch(anthropic, &account, &config, account_id, credentials).await
+    // A hostname that later resolves inward must not be contacted unless the
+    // user approved it as a LAN target at creation. Checked inside the fetched
+    // block so a violation follows the normal failure path (state, backoff,
+    // diagnostics) instead of bypassing it.
+    let trusted = crate::commands::load_lan_trusts(&repository).unwrap_or_default();
+    let fetched = async {
+        crate::commands::ensure_host_policy(&config, trusted).await?;
+        match config.effective_wire_format() {
+            crate::domain::provider::WireFormat::Anthropic => {
+                native_fetch(anthropic, &account, &config, account_id, credentials).await
+            }
+            crate::domain::provider::WireFormat::GoogleAi => {
+                native_fetch(google, &account, &config, account_id, credentials).await
+            }
+            crate::domain::provider::WireFormat::OpenAiCompatible => {
+                adapter.fetch(&config, account_id, credentials).await
+            }
         }
-        crate::domain::provider::WireFormat::GoogleAi => {
-            native_fetch(google, &account, &config, account_id, credentials).await
-        }
-        crate::domain::provider::WireFormat::OpenAiCompatible => {
-            adapter.fetch(&config, account_id, credentials).await
-        }
-    };
+    }
+    .await;
     match fetched {
         Ok(result) => {
             repository.upsert_snapshot_set(account_id, &result.snapshots, result.observed_at)?;

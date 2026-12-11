@@ -910,7 +910,7 @@ const RESET_MAX_UNIX_MILLIS: f64 = 32_504_328_000_000.0;
 /// producing infinities, NaN, or numbers that break formatting.
 const MAX_PROVIDER_VALUE: f64 = 1e15;
 
-fn bounded_number(value: f64) -> Option<f64> {
+pub(crate) fn bounded_number(value: f64) -> Option<f64> {
     (value.is_finite() && value.abs() <= MAX_PROVIDER_VALUE).then_some(value)
 }
 

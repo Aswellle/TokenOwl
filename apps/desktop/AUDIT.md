@@ -236,3 +236,68 @@ pnpm typecheck 0、vitest 194 passed（23 文件）、`pnpm build` 成功、Play
 - 托盘点击、物理全局热键、OS 通知横幅、更新器下载/安装、多显示器、macOS 仍未自动化或未验证。
 - Codex 解析器仍未在真实安装上核验。
 - 实机套件使用 debug 构建；release 安装包仍按发版冒烟清单单独验证。
+
+## 14. 全仓审计、依赖修复与防护加固（2026-12-11）
+
+审查对象：本地 `main`（HEAD `4bf4132`），起始工作区仅有未跟踪的 `CLAUDE.md`，无用户改动。先读取 `AGENTS.md`、`VERSIONING.md`、`CONTRIBUTING.md`、`SECURITY.md`、本文件、`e2e/SCENARIOS.md`、`Cargo.toml`、`package.json`、`.github/workflows/` 与 `.cargo/audit.toml`，再按安全、Rust、存储、Provider、前端、依赖与 CI 分层审查。`docs/` 在本机不存在，未引用。
+
+Skills 与工具：读取并遵循 `security-audit`、`code-review-skill`、`frontend-code-review` 的 guidance（未启动其完整六阶段/子 Agent 工作流），并参考 `rust-router`、`m15-anti-pattern`、`better-*` 的检查清单。实际执行：`cargo test`、`cargo clippy`（1.94 与 CI 固定的 1.100.0）、`cargo fmt`、`cargo +1.90.0 check`、`cargo audit`、`pnpm typecheck`、`pnpm test`、`pnpm build`、`pnpm e2e`、`pnpm audit --prod --audit-level high`、`node --test scripts/version-policy.test.mjs`、PyYAML 解析 workflow。未安装且未使用：cargo-deny、semgrep、gitleaks、trivy、osv-scanner；项目无 ESLint 配置。
+
+范围：54 个 Rust 源文件（26,808 行）、95 个 TS/TSX 文件（18,967 行）、31 个内置 provider YAML、5 个 SQL migration、2 个 Tauri capability、5 个 workflow、锁文件与脚本。逐文件审查了传输层、凭据、命令层、存储/迁移、usage 扫描器、provider 适配器/清单、domain 状态与历史、窗口/托盘/更新器，以及前端 hooks、IPC 契约与关键组件。未逐行审查图片、图标、生成产物与 `node_modules`/`target`/`dist`。
+
+### 新发现问题与修复
+
+| ID | 等级 | 置信度 | 位置 | 问题 | 修复 | 回归 |
+|---|---|---|---|---|---|---|
+| A1 | P1 | Confirmed | `Cargo.lock` | 5 条 RustSec 漏洞：`serde_json 1.0.151`（RUSTSEC-2026-0649/0650/0659，含不可信 `Value` 解析栈溢出）、`url 2.5.8`（RUSTSEC-2026-0592）、`cookie 0.18.2`（RUSTSEC-2026-0594） | `serde_json→1.0.157`、`url→2.5.9`、`cookie→0.18.3`；同时把已 yanked 的 `serde 1.0.229→1.0.230`、`pin-project-lite 0.2.17→0.2.19` | `cargo audit`：0 vulnerability，退出码 0 |
+| A2 | P2 | Confirmed | `providers/builtin/anthropic.rs` `ratelimit_snapshots` | 响应头值直接 `parse::<f64>()`，接受 `NaN`/`inf`/`1e300`；快照会写入 SQLite 并进入 IPC/历史聚合，非有限值可破坏 JSON 契约 | 复用 domain 的 `bounded_number`，并要求 `limit > 0`、`remaining >= 0`；坏值跳过而不是猜测 | `non_finite_or_absurd_header_values_are_rejected` |
+| A3 | P3 | Confirmed | `commands/accounts.rs` `resolve_new_account`、`commands/backup.rs` | 创建路径不限制 label 长度，而导入预览限制 1–64；手写 IPC 或超长粘贴可持久化超限标签 | 共享 `MAX_ACCOUNT_LABEL_CHARS = 64`（按字符计数）；前端输入同步 `maxLength=64` | `account_labels_are_bounded_at_create_like_the_import_preview` |
+| A4 | P3 | Confirmed | `commands/accounts.rs` `InFlightGate`、`commands/lan.rs` `LanConsentLedger` | 持锁 panic 后 `.expect` 会让之后每次刷新/建号再次 panic | 改用 `PoisonError::into_inner` 恢复；两处数据结构没有会被半更新破坏的不变量 | `a_poisoned_refresh_gate_still_acquires_and_releases`、`a_poisoned_consent_ledger_still_authorizes` |
+| A5 | P3 | Confirmed | `commands/lan.rs` `is_loopback_host` | `::ffff:127.0.0.1` 未被识别为 loopback，明文 HTTP 的本地例外被误拒，与 `ip_is_lan` 的分类不一致 | 先按 `to_ipv4_mapped()` 分类再回退 `is_loopback()` | `mapped_ipv4_loopback_hosts_are_loopback` |
+| A6 | P3 | Confirmed | `usage/mod.rs` `scan_jsonl_file` | 只读扫描会跟随 `.jsonl` 文件符号链接，可能读到已知目录之外 | `symlink_metadata` + `is_file()`；非普通文件跳过并记录原因 | `symlinked_files_are_refused_not_followed`（无法创建链接的环境自动跳过） |
+| A7 | P3 | Confirmed | `tests/models_probe.rs` 并发用例 | 用总耗时 `< 750 ms` 证明两个 400 ms 端点并发；机器繁忙时同一代码耗时 1.67 s，造成假失败 | 改为读取 mock server 的请求到达/响应发送时间线，断言第二个请求在第一个响应发出前到达；保留 10 s 防挂死上限 | `independent_endpoints_run_concurrently_and_keep_their_order`（独立与全量均通过） |
+
+### 历史问题复核
+
+- §2 P1-1 密钥失效死路：`accounts_update_credential` 的 validate-then-commit 轮换与行内“更新密钥”仍在，已解决。
+- §3 P1-4 错误契约裸 `String`：`CommandError` 序列化为 `{code, message}`，前端 `bridgeErrorCode` 分支，已解决。
+- §7 P2-15 前缀字符串路由：`effective_wire_format` + 持久化 `api_format`，已解决。
+- §5 P2-10 企业代理锁死：`ProxyState` 三路由 + 设置页显式代理，已解决。
+- §8 P2-17 `criticalOnlyHelp` 硬编码 10%：已改为 `criticalOnlyHelp(threshold)` 模板化，已解决。
+- §11 依赖忽略项：`audit.toml` 仅保留 quick-xml 两条（plist/tauri 上游阻断）；本轮 0 漏洞，7 条 allowed warning 与 §11 记录一致。
+
+### 复查确认不构成问题
+
+- CSP、`capabilities/main.json` 与 `bubble.json`（仅 core + drag）、webview 无网络权限：未扩大。
+- 传输层：重定向拒绝、流式大小上限、敏感头脱色、错误文本不回显 URL、三路代理分离：确认。
+- 凭据：`CredentialValue` 不可序列化、Debug 脱敏、仅 keyring 持久化、候选引用清理队列：确认。
+- SQLite：WAL、`busy_timeout`、外键、逐条事务迁移 + 备份/完整性校验：确认。
+- CSV 导出：`= + - @` 前缀中和；JSON 导出不含凭据：确认。
+- 社区清单：未知字段拒绝、`schemaVersion` 上限、https-only、符号链接/大小/数量上限：确认。
+- `serde_yaml`/`quick-xml` 等 unmaintained/unsound warning：上游阻断，Windows 构建不编译 GTK/zbus 目标，不视为可修复漏洞。
+
+### 延期事项
+
+| ID | 风险 | 延期原因 | 建议 |
+|---|---|---|---|
+| D1 | 二次启动会创建第二个托盘与调度器并共享 SQLite | 需要新增 `tauri-plugin-single-instance` 依赖并做原生验证 | 独立 PR，纳入 release 冒烟 |
+| D2 | `create_account` 在同步 IPC 线程执行 DNS 分类，可能阻塞其他命令 | 需改为 async + `spawn_blocking` 并调整调用与测试 | 与 D1 一起做桌面生命周期专项 |
+| D3 | DNS rebinding 只靠创建时分类，连接目标未固定 | 属传输层既有设计取舍，文档已声明 best-effort | 如需强保证，增加连接前解析校验 |
+
+### 本轮验证（Windows 11 22631）
+
+| 门禁 | 命令 | 结果 |
+|---|---|---|
+| Rust 测试 | `cargo test` | **463 passed / 0 failed**（16 个套件） |
+| Rust lint（CI 固定） | `cargo +1.100.0 clippy --all-targets --all-features -- -D warnings` | 0 错误 |
+| Rust 格式（CI 固定） | `cargo +1.100.0 fmt --all -- --check` | 干净 |
+| MSRV | `cargo +1.90.0 check --all-targets` | 通过 |
+| Rust 依赖 | `cargo audit` | 0 vulnerability；7 条 allowed warning |
+| 前端类型 | `pnpm typecheck` | 0 错误 |
+| 前端单测 | `pnpm test` | **214 passed / 27 files** |
+| 前端构建 | `pnpm build` | 成功 |
+| 浏览器 E2E | `pnpm e2e`（retries=0） | **138 passed**（11.5 min，干净运行）；首次全量运行在并发 cargo 编译负载下有 1 个既有焦点用例假失败（24.9 min），该用例单独重跑与本次干净全量均通过 |
+| 前端依赖 | `pnpm audit --prod --audit-level high` | No known vulnerabilities |
+| 版本策略 | `node --test scripts/version-policy.test.mjs`；`node scripts/version-policy.mjs check` | 48 passed；mirrors 1.5.0 |
+
+未执行：`pnpm e2e:native`（需要 GUI 会话与真实 debug 构建，本轮未运行）；macOS 实机；真实供应商联调。浏览器 E2E 为 webview/mock 层，不等同原生壳验证。

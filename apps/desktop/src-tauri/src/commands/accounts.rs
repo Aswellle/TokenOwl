@@ -526,7 +526,7 @@ pub async fn accounts_create(
     input: GenericOpenAiAccountInput,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<AccountViewModel, CommandError> {
-    let account = create_account(&state, input)?;
+    let account = create_account(&state, input).await?;
     let account_id = account.id.clone();
     // Best-effort first snapshot. A failed request keeps the account plus an explicit
     // refresh error state instead of dropping the account or inventing values.
@@ -673,6 +673,21 @@ pub async fn rotate_account_credential_with(
                 account: None,
             }
         };
+
+    // A hostname that later resolves inward must not receive the candidate
+    // key. Treat the guard exactly like any other probe that could not run:
+    // the old credential stays in place and the outcome is indeterminate.
+    let trusted = load_lan_trusts(&repository).unwrap_or_default();
+    if let Err(error) = super::ensure_host_policy(&config, trusted).await {
+        tracing::warn!(account = %account_id, code = %error.code.name(), "host policy blocked the credential probe");
+        return uncommitted_result(
+            runtime,
+            "validation_indeterminate",
+            error.code.name(),
+            error.retry_at,
+            account_id,
+        );
+    }
 
     // 1. The candidate rides its own one-time keyring reference. A store
     //    failure here ends the rotation before any request is spent.
@@ -1762,6 +1777,7 @@ pub(super) fn persist_new_account(
     label: &str,
     resolved: &ResolvedNewAccount,
     api_key: &str,
+    lan_approved: bool,
 ) -> Result<AccountMetadata, CommandError> {
     let (account_id, provider_id, credential_ref) = new_account_identity(&resolved.provider_prefix);
     let mut config = OpenAiCompatibleConfig::new(
@@ -1769,6 +1785,7 @@ pub(super) fn persist_new_account(
         resolved.display_name.clone(),
         resolved.base_url.clone(),
     );
+    config.allow_private_network = Some(lan_approved);
     config.credential_ref = Some(credential_ref.clone());
     resolved
         .api_key_header
@@ -1830,7 +1847,7 @@ pub(super) fn persist_new_account(
     Ok(account)
 }
 
-pub(super) fn create_account(
+pub(super) async fn create_account(
     state: &AppRuntime,
     input: GenericOpenAiAccountInput,
 ) -> Result<AccountViewModel, CommandError> {
@@ -1839,16 +1856,20 @@ pub(super) fn create_account(
     // use — never on a frontend-supplied boolean. Targets the user has
     // explicitly trusted skip the per-creation prompt; the trust list is
     // revocable in the settings page and the one-time token stays the only
-    // path for everything unlisted.
+    // path for everything unlisted. Classification can hit DNS, so keep the
+    // blocking work off the async runtime's workers instead of stalling other
+    // IPC commands.
     let trusted = load_lan_trusts(&state.repository()?)?;
-    authorize_lan_target(
-        &state.lan_consents,
-        &trusted,
-        &resolved.base_url,
-        input.lan_consent_token.as_deref(),
-    )?;
+    let ledger = state.lan_consents.clone();
+    let target = resolved.base_url.clone();
+    let token = input.lan_consent_token.clone();
+    let lan_approved = tauri::async_runtime::spawn_blocking(move || {
+        authorize_lan_target(&ledger, &trusted, &target, token.as_deref())
+    })
+    .await
+    .map_err(|error| CommandError::InvalidInput(format!("LAN classification failed: {error}")))??;
     let label = input.label.trim().to_owned();
-    let account = persist_new_account(state, &label, &resolved, &input.api_key)?;
+    let account = persist_new_account(state, &label, &resolved, &input.api_key, lan_approved)?;
     let view = state
         .repository()?
         .account_view(&account.id, unix_seconds(), state.freshness_policy)?

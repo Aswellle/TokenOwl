@@ -1214,7 +1214,18 @@ fn data_directory(app: &tauri::App) -> Result<std::path::PathBuf, std::io::Error
 /// is a counted GitHub download and one native test run launches dozens of
 /// processes.
 fn tauri_builder() -> tauri::Builder<tauri::Wry> {
-    let builder = tauri::Builder::default()
+    // The single-instance plugin must be registered first: a second launch
+    // forwards its argv to this process and exits, so there is never a second
+    // tray, scheduler, or SQLite writer. The callback surfaces the existing
+    // dashboard instead of leaving the second launch silent.
+    #[cfg(desktop)]
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            let _ = open_dashboard(app.clone());
+        }));
+    #[cfg(not(desktop))]
+    let builder = tauri::Builder::default();
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())

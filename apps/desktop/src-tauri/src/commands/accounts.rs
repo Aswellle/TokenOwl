@@ -13,6 +13,12 @@ use crate::networking::ProxyState;
 
 pub(super) const DEFAULT_QUOTA_ENDPOINT: &str = "/usage";
 
+/// Longest accepted account label, counted in characters (not bytes) so a
+/// CJK label is not rejected earlier than a Latin one. The import preview and
+/// the create path share this bound; otherwise a hand-crafted IPC call could
+/// persist a label the import flow itself would refuse.
+pub(super) const MAX_ACCOUNT_LABEL_CHARS: usize = 64;
+
 #[derive(Clone)]
 pub struct AppRuntime {
     pub database_path: PathBuf,
@@ -47,16 +53,19 @@ impl InFlightGate {
     /// it. Clones share the same underlying set, so runtime copies cannot
     /// race past each other.
     pub(super) fn try_acquire(&self, account_id: &str) -> bool {
+        // A panic elsewhere while the lock was held must not wedge every
+        // future refresh into a second panic: the set has no invariant a
+        // poisoned guard could leave broken, so recover the data instead.
         self.held
             .lock()
-            .expect("refresh gate lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account_id.to_owned())
     }
 
     pub(super) fn release(&self, account_id: &str) {
         self.held
             .lock()
-            .expect("refresh gate lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(account_id);
     }
 }
@@ -1304,6 +1313,27 @@ mod cadence_tests {
         (runtime, path)
     }
 
+    /// A panic elsewhere while a refresh held the gate must not turn every
+    /// later refresh into a second panic; the set has no broken invariant.
+    #[test]
+    fn a_poisoned_refresh_gate_still_acquires_and_releases() {
+        let gate = InFlightGate::default();
+        let held = std::sync::Arc::clone(&gate.held);
+        let _ = std::thread::spawn(move || {
+            let _guard = held.lock().expect("lock for poisoning");
+            panic!("poison the refresh gate");
+        })
+        .join();
+
+        assert!(gate.try_acquire("account-1"), "acquire must recover");
+        gate.release("account-1");
+        assert!(
+            gate.try_acquire("account-1"),
+            "release must have cleared the slot"
+        );
+        gate.release("account-1");
+    }
+
     #[test]
     fn background_interval_follows_the_fastest_declared_provider() {
         let (runtime, path) = runtime_with_intervals(&[300, 120]);
@@ -1538,6 +1568,11 @@ pub(super) fn resolve_new_account(
         return Err(CommandError::InvalidInput(
             "account label is required".to_owned(),
         ));
+    }
+    if label.chars().count() > MAX_ACCOUNT_LABEL_CHARS {
+        return Err(CommandError::InvalidInput(format!(
+            "account label must be at most {MAX_ACCOUNT_LABEL_CHARS} characters"
+        )));
     }
     if input.api_key.trim().is_empty() {
         return Err(CommandError::InvalidInput("API key is required".to_owned()));

@@ -252,6 +252,45 @@ ${output}`);
   return app;
 }
 
+/**
+ * Launches a second copy of the binary against the first instance's isolated
+ * tree. The single-instance plugin must forward the launch and exit the
+ * second process instead of creating a second tray/scheduler.
+ */
+export async function tryLaunchSecondInstance(dirs: NativeDirs): Promise<{
+  exited: boolean;
+  code: number | null;
+  output: string;
+}> {
+  const child = spawn(EXE, [], {
+    cwd: path.dirname(EXE),
+    windowsHide: false,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      TOKENOWL_TEST_DATA_DIR: dirs.appData,
+      TOKENOWL_TEST_CREDENTIAL_SERVICE: dirs.credentialService,
+      TOKENOWL_TEST_HOME: dirs.home,
+      WEBVIEW2_USER_DATA_FOLDER: dirs.webview,
+    },
+  });
+  let output = "";
+  const capture = (chunk: Buffer) => {
+    if (output.length < 16 * 1024) output += chunk.toString();
+  };
+  child.stdout?.on("data", capture);
+  child.stderr?.on("data", capture);
+
+  const outcome = await Promise.race([
+    new Promise<{ exited: boolean; code: number | null }>((resolve) => {
+      child.once("exit", (code) => resolve({ exited: true, code }));
+    }),
+    sleep(15_000).then(() => ({ exited: false, code: null })),
+  ]);
+  if (!outcome.exited) child.kill();
+  return { ...outcome, output };
+}
+
 export async function listWindows(pid: number): Promise<NativeWindow[]> {
   if (pid <= 0) return [];
   try {

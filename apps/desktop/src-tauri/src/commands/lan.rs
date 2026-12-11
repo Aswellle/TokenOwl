@@ -19,7 +19,12 @@ impl LanConsentLedger {
     /// Issues a one-time token for `target`, pruning stale entries first so
     /// the session map stays bounded.
     pub(super) fn begin(&self, target: &str, now: u64) -> String {
-        let mut issued = self.issued.lock().expect("consent ledger lock");
+        // Recover a poisoned guard: the ledger's entries are still valid, and
+        // panicking here would make every future LAN creation impossible.
+        let mut issued = self
+            .issued
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         issued.retain(|_, record| {
             !record.consumed && now.saturating_sub(record.granted_at) <= LAN_CONSENT_TTL_SECS
         });
@@ -50,7 +55,10 @@ impl LanConsentLedger {
                     .to_owned(),
             ));
         };
-        let mut issued = self.issued.lock().expect("consent ledger lock");
+        let mut issued = self
+            .issued
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match issued.get_mut(token) {
             Some(record) if record.target != target => Err(CommandError::InvalidInput(
                 "the LAN confirmation was issued for a different URL; confirm again".to_owned(),
@@ -259,7 +267,14 @@ pub(super) fn is_loopback_host(host: &str) -> bool {
     }
     match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        // `::ffff:127.0.0.1` is loopback in its embedded IPv4 form; the v6
+        // `is_loopback` only recognizes `::1`, so classify the mapped address
+        // by the same rules as the LAN classifier above.
+        Ok(std::net::IpAddr::V6(v6)) => {
+            v6.to_ipv4_mapped()
+                .is_some_and(|mapped| mapped.is_loopback())
+                || v6.is_loopback()
+        }
         Err(_) => false,
     }
 }

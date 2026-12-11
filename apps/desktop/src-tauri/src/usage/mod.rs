@@ -48,7 +48,7 @@ pub struct LocalUsageEvent {
 /// changes at least one, so the scan restarts instead of misreading from a
 /// stale offset. The path itself is deliberately not persisted: the cursor
 /// only needs identity, and a full local path would leak the user's directory
-/// layout into SQLite.
+/// layout into `SQLite`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanCursor {
@@ -219,9 +219,18 @@ pub(crate) fn scan_jsonl_file(
     outcome: &mut ScanOutcome,
     mut on_line: impl FnMut(&str, u64),
 ) {
-    let Ok(metadata) = std::fs::metadata(file) else {
+    // `symlink_metadata` does not follow links. The sources are restricted to
+    // known directories; a symlink wearing a `.jsonl` name would otherwise
+    // read a file from outside that tree. Refuse it rather than follow.
+    let Ok(metadata) = std::fs::symlink_metadata(file) else {
         return;
     };
+    if !metadata.is_file() {
+        outcome
+            .skipped
+            .push(format!("{}: not a regular file", file_label(file)));
+        return;
+    }
     if metadata.len() > MAX_FILE_BYTES {
         outcome
             .skipped
@@ -302,6 +311,54 @@ mod tests {
         assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_ne!(fnv1a64(b"abc"), fnv1a64(b"abd"));
+    }
+
+    /// The scan is restricted to its known directories: a symlink inside one
+    /// must not pull in a file from outside the tree.
+    #[test]
+    fn symlinked_files_are_refused_not_followed() {
+        let dir = std::env::temp_dir().join(format!(
+            "tokenowl-usagelink-{}-{}",
+            std::process::id(),
+            nanoid::nanoid!(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let target = dir.join("outside.jsonl");
+        std::fs::write(&target, "{\"secret\":\"outside\"}\n").expect("write target");
+        let link = dir.join("linked.jsonl");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let created = false;
+        if !created {
+            // Unprivileged Windows cannot create symlinks; nothing to verify.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let mut outcome = ScanOutcome {
+            source_id: "test".to_owned(),
+            scanned_files: 0,
+            events: Vec::new(),
+            cursors: Vec::new(),
+            skipped: Vec::new(),
+            errors: Vec::new(),
+        };
+        scan_jsonl_file(&link, &[], &mut outcome, |_, _| {
+            panic!("a symlinked file must never be parsed");
+        });
+        assert_eq!(outcome.scanned_files, 0);
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .any(|reason| reason.contains("not a regular file")),
+            "got {:?}",
+            outcome.skipped
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A line whose payload exactly fills the cap is a complete record, not

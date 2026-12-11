@@ -301,3 +301,36 @@ Skills 与工具：读取并遵循 `security-audit`、`code-review-skill`、`fro
 | 版本策略 | `node --test scripts/version-policy.test.mjs`；`node scripts/version-policy.mjs check` | 48 passed；mirrors 1.5.0 |
 
 未执行：`pnpm e2e:native`（需要 GUI 会话与真实 debug 构建，本轮未运行）；macOS 实机；真实供应商联调。浏览器 E2E 为 webview/mock 层，不等同原生壳验证。
+
+## 15. 遗留风险处理：单实例、DNS 分类与 rebinding、工具链补强（2026-12-11）
+
+### 已处理
+
+| 项 | 处理 | 验证 |
+|---|---|---|
+| 单实例缺失 | 注册 `tauri-plugin-single-instance` 为第一个插件；二次启动把 argv 转发给运行中的实例、聚焦已有 Dashboard 后自身退出，进程内只有一个托盘/调度器/SQLite writer | `e2e-native/single-instance.spec.ts`：二次启动退出码 0、首进程存活、Dashboard 仍可见；原生套件 14 passed |
+| 同步 IPC 中的 DNS 分类 | `create_account` 改为 async；目标分类与信任列表读取经 `spawn_blocking`；`authorize_lan_target` 返回该目标是否获得 LAN 批准 | 编译、单测与原生创建流程通过 |
+| DNS rebinding | 创建时的批准结果写入 `OpenAiCompatibleConfig.allow_private_network`（随 `config_json` 持久化，无需迁移）；刷新、密钥轮换探测、端点测试前经 `ensure_host_policy` 解析主机，未批准的 DNS 名解析到私有/回环/链路本地地址时拒绝；字面 IP 不参与（无法 rebind），持久化信任列表等价于批准 | `rebinding_guard_rejects_unapproved_dns_hosts_that_resolve_inward`；既有 loopback fixture 不受影响 |
+| 工具边界 | `gitleaks 8.30.1` 扫描工作树：no leaks；`semgrep 1.189.0`（238 rules / 86 files）：37 条 INFO（33 个测试临时目录、4 个已审计的 Win32 FFI），无安全相关命中；`cargo-deny 0.21.0 check advisories`：advisories ok（忽略项与 `.cargo/audit.toml` / §11 一致） | 见下表 |
+
+新增依赖说明：`tauri-plugin-single-instance 2.5.5`。Cargo 在重解析时把少数传递依赖提升到其版本范围内更新的版本（`syn 3`、`windows-sys 0.61`），均为 semver 兼容；`cargo test`、clippy 与原生套件全部通过。
+
+### 仍未闭合的验证边界
+
+- **Codex 解析器**：本机仍未安装 Codex CLI，只有 fixture 覆盖；本轮不声称已核验。
+- **托盘点击、物理全局热键、OS 通知横幅、多显示器、macOS**：原生套件仍不自动化；本轮新增验证的是单实例与既有原生流程。
+- **DNS rebinding 残余窗口**：guard 在请求前解析一次，reqwest 随后独立解析；两次解析之间 DNS 翻转仍理论可行。完整固定需要自定义 resolver/连接层，记录为后续安全加固。
+- **语义扫描覆盖**：semgrep 公共规则集对 Rust/Tauri 的覆盖有限，不等同完整渗透测试。
+
+### 验证（2026-12-11）
+
+| 门禁 | 结果 |
+|---|---|
+| `cargo test` | **464 passed / 0 failed** |
+| `cargo +1.100.0 clippy --all-targets --all-features -- -D warnings` | 0 错误 |
+| `cargo +1.100.0 fmt --all -- --check` | 干净 |
+| `cargo deny check advisories`（带文档化忽略项） | advisories ok |
+| `gitleaks dir`（全部跟踪文件） | no leaks |
+| `semgrep`（p/rust + p/typescript + p/owasp-top-ten） | 37 INFO，0 actionable |
+| `pnpm e2e:native` | **14 passed**（2.3 min，含单实例用例） |
+| `pnpm typecheck` / `pnpm test` | 0 错误；**214 passed / 27 files** |

@@ -31,9 +31,11 @@ the progress towards a fix.
 
 - Credentials are stored in the OS keychain (Windows Credential Manager, macOS Keychain)
 - API keys are never persisted in SQLite or logs
-- Network requests enforce HTTPS-only endpoints
+- Network requests enforce HTTPS-only endpoints (plaintext HTTP is limited to loopback development proxies)
+- An unapproved hostname that resolves to a private, loopback or link-local address is rejected before an account request runs (DNS-rebinding pre-flight guard)
 - Response size limits prevent memory exhaustion
 - Path traversal protection on endpoint construction
+- A single process owns the tray, scheduler and local database; a second launch hands off and exits
 - Content Security Policy restricts resource loading
 - Telemetry and logging redact sensitive fields
 

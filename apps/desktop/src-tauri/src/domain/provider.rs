@@ -1210,7 +1210,11 @@ pub fn parse_balance_response(
             part_snapshot.unit = Some(QuotaUnit::Currency);
             part_snapshot.currency.clone_from(&currency);
             part_snapshot.remaining = Some(part);
-            part_snapshot.status = SnapshotStatus::Partial;
+            // The split is an exact value from the official balance envelope,
+            // not a partially parsed metric: it simply has no used/limit pair.
+            // Marking it Partial made the dashboard warn "数据不完整" for a
+            // complete, provider-reported amount.
+            part_snapshot.status = SnapshotStatus::Available;
             part_snapshot.source = DataSource::CustomEndpoint;
             snapshots.push(part_snapshot);
         }
@@ -2010,10 +2014,11 @@ mod tests {
         let granted = &set.snapshots[1];
         assert_eq!(granted.metric_name.as_deref(), Some("赠送余额"));
         assert_eq!(granted.remaining, Some(0.0));
-        assert_eq!(granted.status, SnapshotStatus::Partial);
+        assert_eq!(granted.status, SnapshotStatus::Available);
         let topped = &set.snapshots[2];
         assert_eq!(topped.metric_name.as_deref(), Some("充值余额"));
         assert_eq!(topped.remaining, Some(-0.23));
+        assert_eq!(topped.status, SnapshotStatus::Available);
     }
 
     #[test]

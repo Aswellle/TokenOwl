@@ -310,9 +310,9 @@ function NotificationSettings({
             off, so it sits outside the fieldset that mutes the rest. */}
         <div className="setting-row setting-row--toggle">
           <div className="setting-row__text">
-            <label className="setting-row__label" htmlFor="notif-enabled">
+            <span className="setting-row__label" id="notif-enabled-label">
               {copy.notifications.enabled}
-            </label>
+            </span>
             <small>{copy.notifications.enabledHelp}</small>
           </div>
           <span className="setting-row__control">
@@ -321,7 +321,7 @@ function NotificationSettings({
                 id="notif-enabled"
                 type="checkbox"
                 checked={prefs.enabled}
-                aria-label={copy.notifications.enabled}
+                aria-labelledby="notif-enabled-label"
                 onChange={(event) => void commit({ ...prefs, enabled: event.currentTarget.checked })}
               />
             </label>
@@ -333,9 +333,9 @@ function NotificationSettings({
             <p className="settings-group__intro">{copy.notifications.groupDeliveryIntro}</p>
             <div className="setting-row setting-row--toggle">
               <div className="setting-row__text">
-                <label className="setting-row__label" htmlFor="notif-silent">
+                <span className="setting-row__label" id="notif-silent-label">
                   {copy.notifications.silentMode}
-                </label>
+                </span>
                 <small>{copy.notifications.silentModeHelp}</small>
               </div>
               <span className="setting-row__control">
@@ -344,7 +344,7 @@ function NotificationSettings({
                     id="notif-silent"
                     type="checkbox"
                     checked={prefs.silentMode}
-                    aria-label={copy.notifications.silentMode}
+                    aria-labelledby="notif-silent-label"
                     onChange={(event) =>
                       void commit({ ...prefs, silentMode: event.currentTarget.checked })
                     }
@@ -354,9 +354,9 @@ function NotificationSettings({
             </div>
             <div className="setting-row setting-row--toggle">
               <div className="setting-row__text">
-                <label className="setting-row__label" htmlFor="notif-critical">
+                <span className="setting-row__label" id="notif-critical-label">
                   {copy.notifications.criticalOnly}
-                </label>
+                </span>
                 {/* The threshold is configurable, so the example names the
                     current value instead of a frozen number. */}
                 <small>{copy.notifications.criticalOnlyHelp(prefs.lowQuotaThreshold)}</small>
@@ -367,7 +367,7 @@ function NotificationSettings({
                     id="notif-critical"
                     type="checkbox"
                     checked={prefs.criticalOnly}
-                    aria-label={copy.notifications.criticalOnly}
+                    aria-labelledby="notif-critical-label"
                     onChange={(event) =>
                       void commit({ ...prefs, criticalOnly: event.currentTarget.checked })
                     }

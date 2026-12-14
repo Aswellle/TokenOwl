@@ -140,6 +140,10 @@ jobs:
           owner: Aswellle
           repo: TokenOwl
           tagName: v__VERSION__
+          # Record the default branch as the release target so the release page
+          # shows "N commits to main since this release"; without it tauri-action
+          # records the raw commit SHA instead.
+          releaseCommitish: ${{ github.event.repository.default_branch }}
           releaseName: TokenOwl v__VERSION__
           releaseBody: "Signed Windows and macOS installers. Updater metadata is generated from these release assets."
           releaseDraft: true

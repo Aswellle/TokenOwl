@@ -411,6 +411,115 @@ export interface ProxyRouting {
   international: ProxyRoute;
 }
 
+/** Detection state for one read-only agent configuration source. */
+export type AgentSourceState = "ready" | "not_found" | "partial" | "error" | "not_scanned";
+
+/** Why a discovered provider can or cannot be imported. */
+export type AgentCandidateStatus =
+  | "new"
+  | "already_exists"
+  | "conflict"
+  | "missing_credential"
+  | "oauth_only"
+  | "unsupported"
+  | "requires_review";
+
+/** Credential presence only — Rust never sends the value or a hash. */
+export type AgentCredentialState = "present" | "missing" | "not_applicable" | "unknown";
+
+export interface AgentImportSourceView {
+  id: string;
+  name: string;
+  detected: boolean;
+  state: AgentSourceState;
+  candidateCount: number;
+  errorCode?: string | null;
+  notices: string[];
+}
+
+export interface AgentImportCandidateView {
+  candidateId: string;
+  sourceId: string;
+  sourceName: string;
+  agentKind: string;
+  label: string;
+  providerName: string;
+  suggestedProviderId: string;
+  /** Host and non-default port only; the path is never exposed. */
+  safeBaseHost?: string | null;
+  protocol: "openai-compatible" | "anthropic" | "google-ai" | "unknown";
+  agentWireMode?: string | null;
+  models: string[];
+  credentialState: AgentCredentialState;
+  status: AgentCandidateStatus;
+  matchedAccountLabel?: string | null;
+  reasonCode?: string | null;
+  warnings: string[];
+  selectedByDefault: boolean;
+}
+
+export interface AgentImportPreview {
+  generatedAt: number;
+  expiresAt: number;
+  sources: AgentImportSourceView[];
+  candidates: AgentImportCandidateView[];
+}
+
+export type AgentImportOutcome = "created" | "already_exists" | "failed";
+
+export interface AgentImportItemResult {
+  candidateId: string;
+  sourceId: string;
+  label: string;
+  outcome: AgentImportOutcome;
+  accountId?: string | null;
+  errorCode?: string | null;
+}
+
+export interface AgentImportSelectionInput {
+  candidateId: string;
+  label?: string;
+  lanConsentToken?: string;
+}
+
+/** Optional Magpie gateway ledger settings. Disabled by default. */
+export interface MagpieSettings {
+  enabled: boolean;
+  baseUrl: string | null;
+}
+
+export interface MagpieSyncResult {
+  applied: number;
+  pages: number;
+  cursor: string | null;
+}
+
+export interface MagpieActivityDay {
+  dayStartUnix: number;
+  requestCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** Gateway request totals. Never merged with local agent usage or provider
+ * quota; `costEstimate` is null when the feed mixes currencies or omits it. */
+export interface MagpieActivity {
+  from: number;
+  to: number;
+  requestCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costEstimate: number | null;
+  currency: string | null;
+  lastEventAt: number | null;
+  cursor: string | null;
+  days: MagpieActivityDay[];
+}
+
 export interface DashboardBridge {
   listAccounts(): Promise<AccountViewModel[]>;
   createAccount(input: GenericOpenAiAccountInput): Promise<AccountViewModel>;
@@ -425,6 +534,20 @@ export interface DashboardBridge {
   lanTrustList(): Promise<string[]>;
   lanTrustAdd(url: string): Promise<void>;
   lanTrustRemove(url: string): Promise<void>;
+  /** Read-only scan of local agent/manager configurations. The result never
+   * contains a key, key prefix, key hash, or source path. */
+  previewAgentImport(): Promise<AgentImportPreview>;
+  /** Issues a one-time LAN consent token for a pending import candidate. */
+  agentImportLanConsent(candidateId: string): Promise<string | null>;
+  /** Re-reads each selected source in Rust and imports it; one failure does
+   * not roll back the others. */
+  commitAgentImport(selections: AgentImportSelectionInput[]): Promise<AgentImportItemResult[]>;
+  /** Optional Magpie gateway ledger; a missing Magpie instance is not an
+   * error until the user explicitly syncs. */
+  getMagpieSettings(): Promise<MagpieSettings>;
+  setMagpieSettings(enabled: boolean, baseUrl: string | null): Promise<MagpieSettings>;
+  syncMagpie(): Promise<MagpieSyncResult>;
+  magpieActivity(days?: number): Promise<MagpieActivity>;
   deleteAccount(accountId: string): Promise<void>;
   /** Replaces an account's API key in place (history preserved) and returns
    * the account after the validating refresh. */

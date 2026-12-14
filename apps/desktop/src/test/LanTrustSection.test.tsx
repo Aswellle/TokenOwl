@@ -7,6 +7,13 @@ function makeBridge(trusted: string[], overrides: Partial<DashboardBridge> = {})
   return {
     lanTrustList: vi.fn(async () => [...trusted]),
     lanTrustRemove: vi.fn(async () => undefined),
+    previewAgentImport: vi.fn(async () => ({ generatedAt: 0, expiresAt: 0, sources: [], candidates: [] })),
+    agentImportLanConsent: vi.fn(async () => null),
+    commitAgentImport: vi.fn(async () => []),
+    getMagpieSettings: vi.fn(async () => ({ enabled: false, baseUrl: null })),
+    setMagpieSettings: vi.fn(async (enabled: boolean, baseUrl: string | null) => ({ enabled, baseUrl })),
+    syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, cursor: null })),
+    magpieActivity: vi.fn(async () => ({ from: 0, to: 0, requestCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costEstimate: null, currency: null, lastEventAt: null, cursor: null, days: [] })),
     ...overrides,
   } as unknown as DashboardBridge;
 }

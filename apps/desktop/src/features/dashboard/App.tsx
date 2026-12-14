@@ -26,6 +26,7 @@ import { StatusChip } from "./components/StatusChip";
 import { NotificationSection } from "./components/NotificationSection";
 import { HistorySection } from "./components/HistorySection";
 import { LocalUsageSection } from "./components/LocalUsageSection";
+import { RequestActivitySection } from "./components/RequestActivitySection";
 import { ProviderView } from "./components/ProviderView";
 import { RefreshSection } from "./components/RefreshSection";
 import { BackupSection } from "./components/BackupSection";
@@ -653,6 +654,7 @@ export function App({ bridge = tauriBridge }: AppProps = {}) {
               <>
                 <HistorySection bridge={bridge} accounts={accounts} reloadSignal={historyTick} />
                 <LocalUsageSection bridge={bridge} reloadSignal={historyTick} />
+                <RequestActivitySection bridge={bridge} reloadSignal={historyTick} />
               </>
             )}
 
@@ -668,6 +670,7 @@ export function App({ bridge = tauriBridge }: AppProps = {}) {
                   error={formError}
                   onCancel={() => goView("overview")}
                   onSubmit={handleCreate}
+                  onImported={() => void loadAccounts()}
                 />
                 <BackupSection
                   bridge={bridge}

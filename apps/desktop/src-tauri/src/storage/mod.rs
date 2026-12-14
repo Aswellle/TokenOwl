@@ -12,6 +12,7 @@ use crate::domain::state::{
     AccountMetadata, Freshness, FreshnessPolicy, RefreshState, RefreshStatus,
 };
 use crate::usage::LocalUsageEvent;
+use crate::usage::magpie::MagpieFeed;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -108,6 +109,33 @@ pub struct LocalUsageDayRow {
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
     pub event_count: i64,
+}
+
+/// One aggregated gateway-request day. Separate from local agent usage:
+/// these rows come from the optional Magpie ledger only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestActivityDayRow {
+    pub day_start_unix: i64,
+    pub request_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+}
+
+/// Gateway request totals for one window. Cost stays `None` when the feed
+/// mixes currencies or omits prices; it is never estimated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestActivitySummary {
+    pub request_count: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub cost_estimate: Option<f64>,
+    pub currency: Option<String>,
+    pub last_event_at: Option<i64>,
+    pub days: Vec<RequestActivityDayRow>,
 }
 
 /// History observations older than this are pruned whenever new ones land.
@@ -850,6 +878,205 @@ impl LocalRepository {
         Ok(changed)
     }
 
+    /// The last successfully applied gateway cursor, if any.
+    pub fn request_event_cursor(&self, source_id: &str) -> Result<Option<String>, StorageError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT cursor FROM request_event_cursors WHERE source_id = ?1")?;
+        let mut rows = statement.query([source_id])?;
+        Ok(rows
+            .next()?
+            .map(|row| row.get::<_, String>(0))
+            .transpose()?)
+    }
+
+    /// Applies one gateway page atomically: events upserted, tombstones marked
+    /// deleted, and the next cursor stored in the same transaction. A failed
+    /// page leaves the previous cursor and data untouched.
+    pub fn apply_request_feed(
+        &self,
+        source_id: &str,
+        feed: &MagpieFeed,
+        synced_at: u64,
+    ) -> Result<usize, StorageError> {
+        let updated_at = i64::try_from(synced_at).unwrap_or(0);
+        let transaction = self.connection.unchecked_transaction()?;
+        for event in &feed.events {
+            let occurred_at_unix = chrono::DateTime::parse_from_rfc3339(&event.occurred_at)
+                .map_err(|_| {
+                    StorageError::InvalidData(
+                        "Magpie event carries a non-RFC3339 timestamp".to_owned(),
+                    )
+                })?
+                .timestamp();
+            transaction.execute(
+                "INSERT INTO request_events
+                    (source_id, source_event_id, occurred_at, occurred_at_unix,
+                     account_ref, provider, model, input_tokens, output_tokens,
+                     cache_read_tokens, cache_write_tokens, cost_estimate, currency,
+                     latency_ms, status, deleted, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)
+                 ON CONFLICT(source_id, source_event_id) DO UPDATE SET
+                    occurred_at = excluded.occurred_at,
+                    occurred_at_unix = excluded.occurred_at_unix,
+                    account_ref = excluded.account_ref,
+                    provider = excluded.provider,
+                    model = excluded.model,
+                    input_tokens = excluded.input_tokens,
+                    output_tokens = excluded.output_tokens,
+                    cache_read_tokens = excluded.cache_read_tokens,
+                    cache_write_tokens = excluded.cache_write_tokens,
+                    cost_estimate = excluded.cost_estimate,
+                    currency = excluded.currency,
+                    latency_ms = excluded.latency_ms,
+                    status = excluded.status,
+                    deleted = 0,
+                    updated_at = excluded.updated_at",
+                params![
+                    source_id,
+                    event.source_event_id,
+                    event.occurred_at,
+                    occurred_at_unix,
+                    event.account_ref,
+                    event.provider,
+                    event.model,
+                    event
+                        .input_tokens
+                        .and_then(|value| i64::try_from(value).ok()),
+                    event
+                        .output_tokens
+                        .and_then(|value| i64::try_from(value).ok()),
+                    event
+                        .cache_read_tokens
+                        .and_then(|value| i64::try_from(value).ok()),
+                    event
+                        .cache_write_tokens
+                        .and_then(|value| i64::try_from(value).ok()),
+                    event.cost_estimate,
+                    event.currency,
+                    event.latency_ms.and_then(|value| i64::try_from(value).ok()),
+                    event.status,
+                    updated_at,
+                ],
+            )?;
+        }
+        for tombstone in &feed.tombstones {
+            transaction.execute(
+                "UPDATE request_events SET deleted = 1, updated_at = ?1
+                  WHERE source_id = ?2 AND source_event_id = ?3",
+                params![updated_at, source_id, tombstone],
+            )?;
+        }
+        if let Some(cursor) = feed
+            .next_cursor
+            .as_deref()
+            .filter(|cursor| !cursor.is_empty())
+        {
+            transaction.execute(
+                "INSERT INTO request_event_cursors (source_id, cursor, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(source_id) DO UPDATE SET
+                    cursor = excluded.cursor, updated_at = excluded.updated_at",
+                params![source_id, cursor, updated_at],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(feed.events.len())
+    }
+
+    /// Token totals and daily buckets for the gateway ledger. Rows from
+    /// different sources never mix: the caller must ask for one `source_id`.
+    pub fn request_activity_summary(
+        &self,
+        source_id: &str,
+        from: u64,
+        to: u64,
+    ) -> Result<RequestActivitySummary, StorageError> {
+        let from_param = i64::try_from(from).unwrap_or(0);
+        let to_param = i64::try_from(to).unwrap_or(0);
+        let (
+            request_count,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            cost_sum,
+            cost_count,
+            currency_count,
+            currency,
+            last_event_at,
+        ) = self.connection.query_row(
+            "SELECT COUNT(*),
+                        COALESCE(SUM(input_tokens), 0),
+                        COALESCE(SUM(output_tokens), 0),
+                        COALESCE(SUM(cache_read_tokens), 0),
+                        COALESCE(SUM(cache_write_tokens), 0),
+                        SUM(cost_estimate),
+                        COUNT(cost_estimate),
+                        COUNT(DISTINCT currency),
+                        MIN(currency),
+                        MAX(occurred_at_unix)
+                   FROM request_events
+                  WHERE source_id = ?1 AND deleted = 0
+                    AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3",
+            params![source_id, from_param, to_param],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<f64>>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
+                ))
+            },
+        )?;
+        let mut statement = self.connection.prepare(
+            "SELECT occurred_at_unix / 86400 * 86400 AS day_bucket,
+                    COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(cache_write_tokens), 0)
+               FROM request_events
+              WHERE source_id = ?1 AND deleted = 0
+                AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3
+              GROUP BY day_bucket
+              ORDER BY day_bucket DESC",
+        )?;
+        let days = statement
+            .query_map(params![source_id, from_param, to_param], |row| {
+                Ok(RequestActivityDayRow {
+                    day_start_unix: row.get(0)?,
+                    request_count: row.get(1)?,
+                    input_tokens: row.get(2)?,
+                    output_tokens: row.get(3)?,
+                    cache_read_tokens: row.get(4)?,
+                    cache_write_tokens: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RequestActivitySummary {
+            request_count,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            // A partial cost column or mixed currency cannot form a total;
+            // leaving it unknown is honest, while summing part of it is not.
+            cost_estimate: (cost_count == request_count && currency_count == 1)
+                .then_some(cost_sum)
+                .flatten(),
+            currency: (currency_count == 1).then_some(currency).flatten(),
+            last_event_at,
+            days,
+        })
+    }
+
     /// Bounds history growth: drops rows older than `retention_secs`, then
     /// keeps at most `max_rows` newest.
     pub fn prune_notifications(
@@ -1288,5 +1515,99 @@ mod tests {
             repository.provider("generic").expect("provider").is_none(),
             "the row goes once its last account goes"
         );
+    }
+}
+
+#[cfg(test)]
+mod request_event_tests {
+    use super::*;
+    use crate::usage::magpie::{MagpieFeed, RequestEvent};
+
+    fn event(id: &str, tokens: u64) -> RequestEvent {
+        RequestEvent {
+            source_event_id: id.to_owned(),
+            occurred_at: "2026-01-02T03:04:05Z".to_owned(),
+            account_ref: Some("work".to_owned()),
+            provider: Some("openai".to_owned()),
+            model: Some("gpt-5".to_owned()),
+            input_tokens: Some(tokens),
+            output_tokens: Some(2),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_estimate: Some(0.01),
+            currency: Some("USD".to_owned()),
+            latency_ms: Some(120),
+            status: Some("ok".to_owned()),
+        }
+    }
+
+    #[test]
+    fn feeds_apply_atomically_with_tombstones_and_a_resumable_cursor() {
+        let repository = LocalRepository::open_in_memory().expect("open");
+        let first = MagpieFeed {
+            events: vec![event("e1", 10), event("e2", 20)],
+            tombstones: Vec::new(),
+            next_cursor: Some("cursor-1".to_owned()),
+        };
+        assert_eq!(
+            repository
+                .apply_request_feed("magpie", &first, 100)
+                .expect("apply"),
+            2
+        );
+        assert_eq!(
+            repository.request_event_cursor("magpie").expect("cursor"),
+            Some("cursor-1".to_owned())
+        );
+        let summary = repository
+            .request_activity_summary("magpie", 0, 2_000_000_000)
+            .expect("summary");
+        assert_eq!(summary.request_count, 2);
+        assert_eq!(summary.input_tokens, 30);
+        assert_eq!(summary.currency.as_deref(), Some("USD"));
+        assert!(summary.cost_estimate.is_some());
+
+        // A redelivered event updates instead of duplicating, and a tombstone
+        // removes the other row from totals.
+        let second = MagpieFeed {
+            events: vec![event("e1", 50)],
+            tombstones: vec!["e2".to_owned()],
+            next_cursor: Some("cursor-2".to_owned()),
+        };
+        repository
+            .apply_request_feed("magpie", &second, 200)
+            .expect("apply");
+        assert_eq!(
+            repository.request_event_cursor("magpie").expect("cursor"),
+            Some("cursor-2".to_owned())
+        );
+        let summary = repository
+            .request_activity_summary("magpie", 0, 2_000_000_000)
+            .expect("summary");
+        assert_eq!(summary.request_count, 1);
+        assert_eq!(summary.input_tokens, 50);
+        assert_eq!(summary.days.len(), 1);
+        assert_eq!(summary.days[0].request_count, 1);
+    }
+
+    #[test]
+    fn different_sources_never_mix_in_one_summary() {
+        let repository = LocalRepository::open_in_memory().expect("open");
+        repository
+            .apply_request_feed(
+                "magpie",
+                &MagpieFeed {
+                    events: vec![event("e1", 10)],
+                    tombstones: Vec::new(),
+                    next_cursor: None,
+                },
+                100,
+            )
+            .expect("apply");
+        let other = repository
+            .request_activity_summary("other", 0, 2_000_000_000)
+            .expect("summary");
+        assert_eq!(other.request_count, 0);
+        assert_eq!(other.input_tokens, 0);
     }
 }

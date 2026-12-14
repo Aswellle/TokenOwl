@@ -24,6 +24,7 @@ use tauri::{AppHandle, Emitter, State};
 use thiserror::Error;
 
 mod accounts;
+mod agent_import;
 mod backup;
 mod diagnostics;
 mod exports;
@@ -35,6 +36,7 @@ mod settings;
 mod usage;
 
 pub use accounts::*;
+pub use agent_import::*;
 pub use backup::*;
 pub use diagnostics::*;
 pub use history::*;

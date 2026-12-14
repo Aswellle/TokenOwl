@@ -48,6 +48,11 @@ url = "2"
 nanoid = "0.4"
 async-trait = "0.1"
 serde_yaml = "0.9"
+# Read-only parsing of agent configuration files: Codex uses TOML and Claude
+# Code accepts JSONC (BOM + comments). Both are pure Rust; `toml` declares
+# rust-version 1.85, below this crate's 1.90 MSRV.
+toml = "1.1"
+jsonc-parser = { version = "0.34", features = ["serde"] }
 chrono = "0.4"
 tauri-plugin-global-shortcut = "2"
 zeroize = "1.9.1"

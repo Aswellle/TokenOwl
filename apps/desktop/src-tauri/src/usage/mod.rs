@@ -301,6 +301,7 @@ pub(crate) fn file_label(file: &Path) -> String {
 
 pub mod claude_code;
 pub mod codex;
+pub mod magpie;
 
 #[cfg(test)]
 mod tests {

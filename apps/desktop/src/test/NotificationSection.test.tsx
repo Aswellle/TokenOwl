@@ -183,6 +183,19 @@ describe("NotificationSection", () => {
     );
   });
 
+  it("does not toggle a checkbox when its row text is clicked", async () => {
+    const bridge = makeBridge();
+    render(<NotificationSection bridge={bridge} reloadSignal={0} />);
+    await screen.findByText("通知设置", { selector: ".notif-settings__title" });
+    const toggle = screen.getByRole("checkbox", { name: /^启用通知/ });
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(screen.getByText("启用通知", { selector: ".setting-row__label" }));
+
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(bridge.setNotificationPreferences).not.toHaveBeenCalled();
+  });
+
   it("commits number preferences on blur", async () => {
     const bridge = makeBridge();
     render(<NotificationSection bridge={bridge} reloadSignal={0} />);

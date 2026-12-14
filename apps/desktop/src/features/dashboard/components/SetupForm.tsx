@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { AlertDialog } from "../../../components/AlertDialog";
+import { AgentImportDialog } from "./AgentImportDialog";
 import { copy } from "../../../styles/copy";
 import type {
   CommunityPackViewModel,
@@ -8,7 +9,7 @@ import type {
   GenericOpenAiAccountInput,
   ManifestProfileViewModel,
 } from "../../../types";
-import { IconKey } from "../../../components/icons";
+import { IconDownload, IconKey } from "../../../components/icons";
 import { ProviderIcon } from "../../../components/ProviderIcon";
 
 // Entry animation shared with the dashboard panels it replaces.
@@ -25,16 +26,20 @@ export function SetupForm({
   error,
   onCancel,
   onSubmit,
+  onImported,
 }: {
   bridge: DashboardBridge;
   submitting: boolean;
   error: string | null;
   onCancel: () => void;
   onSubmit: (input: Omit<GenericOpenAiAccountInput, "apiKey"> & { apiKeyInput: HTMLInputElement }) => Promise<{ saved: boolean; verified: boolean }>;
+  /** Called after a local-agent import creates at least one account. */
+  onImported?: () => void;
 }) {
   const [profiles, setProfiles] = useState<ManifestProfileViewModel[]>([]);
   const [packSkipped, setPackSkipped] = useState<string[]>([]);
   const [communityPacks, setCommunityPacks] = useState<CommunityPackViewModel[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
   const [profileId, setProfileId] = useState("custom");
   const [label, setLabel] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
@@ -299,6 +304,24 @@ export function SetupForm({
         </button>
       </div>
       <p className="form__intro">{copy.form.intro}</p>
+      <div className="form__import">
+        <button
+          className="btn btn--accent-outline"
+          type="button"
+          onClick={() => setImportOpen(true)}
+        >
+          <IconDownload size={14} />
+          {copy.agentImport.entry}
+        </button>
+        <span className="form__import-hint">{copy.agentImport.intro}</span>
+      </div>
+      {importOpen && (
+        <AgentImportDialog
+          bridge={bridge}
+          onClose={() => setImportOpen(false)}
+          onImported={() => onImported?.()}
+        />
+      )}
       {formErrorText && (
         <p className="form__error" role="alert" id="setup-error" tabIndex={-1} ref={errorRef}>
           {formErrorText}

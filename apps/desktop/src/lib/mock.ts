@@ -1,6 +1,8 @@
 import type {
   AccountImportPreview,
   AccountViewModel,
+  AgentImportSelectionInput,
+  MagpieActivity,
   DiagnosticsExportResult,
   EndpointTestView,
   DashboardBridge,
@@ -351,6 +353,49 @@ export function createMockBridge(): DashboardBridge {
         host.includes("10.") ||
         /\.local(\/|:|$)/.test(host)
       );
+    },
+    async previewAgentImport() {
+      await new Promise((resolve) => setTimeout(resolve, latency()));
+      // The browser preview has no local agent files; an empty, honest scan
+      // keeps the dialog's empty state reviewable.
+      return {
+        generatedAt: Date.now(),
+        expiresAt: Date.now() + 120_000,
+        sources: [],
+        candidates: [],
+      };
+    },
+    async agentImportLanConsent(_candidateId: string) {
+      return null;
+    },
+    async commitAgentImport(_selections: AgentImportSelectionInput[]) {
+      return [];
+    },
+    async getMagpieSettings() {
+      return { enabled: false, baseUrl: null };
+    },
+    async setMagpieSettings(enabled: boolean, baseUrl: string | null) {
+      return { enabled, baseUrl };
+    },
+    async syncMagpie() {
+      return { applied: 0, pages: 0, cursor: null };
+    },
+    async magpieActivity(_days?: number): Promise<MagpieActivity> {
+      const now = Math.floor(Date.now() / 1000);
+      return {
+        from: now - 30 * 86_400,
+        to: now,
+        requestCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costEstimate: null,
+        currency: null,
+        lastEventAt: null,
+        cursor: null,
+        days: [],
+      };
     },
     async lanConsentBegin(baseUrl: string) {
       // Preview mirror of the consent flow: LAN targets get a one-time demo

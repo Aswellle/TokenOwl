@@ -5,6 +5,12 @@ import type {
   AccountConfigExportResult,
   AccountImportPreview,
   AccountViewModel,
+  AgentImportItemResult,
+  AgentImportPreview,
+  AgentImportSelectionInput,
+  MagpieActivity,
+  MagpieSettings,
+  MagpieSyncResult,
   DiagnosticsExportResult,
   DiagnosticsPreview,
   EndpointTestView,
@@ -69,6 +75,17 @@ export const tauriBridge: DashboardBridge = {  listAccounts: () => invoke<Accoun
   lanTrustList: () => invoke<string[]>("lan_trust_list"),
   lanTrustAdd: (url: string) => invoke<void>("lan_trust_add", { url }),
   lanTrustRemove: (url: string) => invoke<void>("lan_trust_remove", { url }),
+  previewAgentImport: () => invoke<AgentImportPreview>("agent_import_preview"),
+  agentImportLanConsent: (candidateId: string) =>
+    invoke<string | null>("agent_import_lan_consent", { candidateId }),
+  commitAgentImport: (selections: AgentImportSelectionInput[]) =>
+    invoke<AgentImportItemResult[]>("agent_import_commit", { selections }),
+  getMagpieSettings: () => invoke<MagpieSettings>("magpie_settings_get"),
+  setMagpieSettings: (enabled: boolean, baseUrl: string | null) =>
+    invoke<MagpieSettings>("magpie_settings_set", { enabled, baseUrl }),
+  syncMagpie: () => invoke<MagpieSyncResult>("magpie_sync"),
+  magpieActivity: (days?: number) =>
+    invoke<MagpieActivity>("magpie_activity", days ? { days } : undefined),
   deleteAccount: (accountId: string) => invoke<void>("accounts_delete", { accountId }),
   updateAccountCredential: (accountId: string, apiKey: string) =>
     invoke<CredentialUpdateResult>("accounts_update_credential", { accountId, apiKey }),

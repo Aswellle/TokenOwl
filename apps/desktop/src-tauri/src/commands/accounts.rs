@@ -36,6 +36,8 @@ pub struct AppRuntime {
     /// Live proxy routing shared by every adapter: a settings change takes
     /// effect on the next request instead of at the next launch.
     pub proxy_state: Arc<ProxyState>,
+    /// Short-lived handles connecting an import preview to its commit.
+    pub(crate) import_previews: crate::importers::coordinator::ImportPreviewStore,
 }
 
 /// Per-account single-flight gate across the refresh entrances (background
@@ -173,6 +175,7 @@ impl AppRuntime {
             lan_consents: LanConsentLedger::default(),
             refresh_gate: InFlightGate::default(),
             proxy_state,
+            import_previews: crate::importers::coordinator::ImportPreviewStore::default(),
             freshness_policy: FreshnessPolicy {
                 fresh_for: std::time::Duration::from_secs(600),
                 stale_after: std::time::Duration::from_secs(1800),

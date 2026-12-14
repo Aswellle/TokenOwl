@@ -36,6 +36,13 @@ pub enum CredentialError {
 pub struct CredentialValue(zeroize::Zeroizing<String>);
 
 impl CredentialValue {
+    /// Wraps a secret discovered by an in-crate reader (local agent import).
+    /// The value is immediately subject to the same no-Debug/no-serialize
+    /// contract as a keyring-resolved one.
+    pub(crate) fn new(secret: impl Into<String>) -> Self {
+        Self(zeroize::Zeroizing::new(secret.into()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

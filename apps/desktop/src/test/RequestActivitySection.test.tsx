@@ -23,12 +23,12 @@ function activity(overrides: Partial<MagpieActivity> = {}): MagpieActivity {
 
 function makeBridge(overrides: Partial<DashboardBridge> = {}): DashboardBridge {
   return {
-    getMagpieSettings: vi.fn(async () => ({ enabled: false, baseUrl: null })),
+    getMagpieSettings: vi.fn(async () => ({ enabled: false, baseUrl: null, ledgerDetected: false })),
     setMagpieSettings: vi.fn(async (enabled: boolean, baseUrl: string | null) => ({
       enabled,
       baseUrl,
     })),
-    syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, cursor: null })),
+    syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "ledger" as const, cursor: null })),
     magpieActivity: vi.fn(async () => activity()),
     ...overrides,
   } as unknown as DashboardBridge;
@@ -42,7 +42,7 @@ describe("RequestActivitySection", () => {
     const toggle = await screen.findByRole("checkbox", { name: /启用 Magpie/ });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
-    const address = screen.getByLabelText(/Magpie 地址/);
+    const address = screen.getByLabelText(/Magpie HTTP 地址/);
     fireEvent.change(address, { target: { value: "http://127.0.0.1:8787" } });
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
 
@@ -59,7 +59,8 @@ describe("RequestActivitySection", () => {
     const bridge = makeBridge({
       getMagpieSettings: vi.fn(async () => ({
         enabled: true,
-        baseUrl: "http://127.0.0.1:8787",
+        baseUrl: null,
+        ledgerDetected: true,
       })),
       magpieActivity: vi
         .fn()
@@ -73,7 +74,7 @@ describe("RequestActivitySection", () => {
             cacheWriteTokens: 5,
           }),
         ),
-      syncMagpie: vi.fn(async () => ({ applied: 2, pages: 1, cursor: "c1" })),
+      syncMagpie: vi.fn(async () => ({ applied: 2, pages: 1, mode: "ledger" as const, cursor: "c1" })),
     });
     render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
 

@@ -486,11 +486,14 @@ export interface AgentImportSelectionInput {
 export interface MagpieSettings {
   enabled: boolean;
   baseUrl: string | null;
+  /** A local Magpie JSONL ledger exists; HTTP address is then optional. */
+  ledgerDetected: boolean;
 }
 
 export interface MagpieSyncResult {
   applied: number;
   pages: number;
+  mode: "ledger" | "http";
   cursor: string | null;
 }
 

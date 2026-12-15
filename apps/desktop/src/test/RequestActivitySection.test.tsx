@@ -12,10 +12,20 @@ function activity(overrides: Partial<MagpieActivity> = {}): MagpieActivity {
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
+    reasoningTokens: 0,
     costEstimate: null,
     currency: null,
     lastEventAt: null,
+    latencyMsTotal: 0,
+    latencyCount: 0,
+    ttftMsTotal: 0,
+    ttftCount: 0,
     cursor: null,
+    cursorState: "uninitialized",
+    lastSyncAt: null,
+    aggregate: null,
+    facets: { agents: [], providers: [], models: [] },
+    requests: [],
     days: [],
     ...overrides,
   };
@@ -28,8 +38,10 @@ function makeBridge(overrides: Partial<DashboardBridge> = {}): DashboardBridge {
       enabled,
       baseUrl,
     })),
-    syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "ledger" as const, cursor: null })),
+    syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "ledger" as const, baseline: false, cursor: null })),
     clearMagpie: vi.fn(async () => 0),
+    resetMagpieCursor: vi.fn(async () => ({ applied: 0, pages: 1, mode: "http" as const, baseline: true, cursor: "c" })),
+    backfillMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "backfill" as const, baseline: false, cursor: null })),
     magpieActivity: vi.fn(async () => activity()),
     ...overrides,
   } as unknown as DashboardBridge;
@@ -43,7 +55,7 @@ describe("RequestActivitySection", () => {
     const toggle = await screen.findByRole("checkbox", { name: /启用 Magpie/ });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
-    const address = screen.getByLabelText(/Magpie HTTP 地址/);
+    const address = screen.getByLabelText(/Magpie 回环地址/);
     fireEvent.change(address, { target: { value: "http://127.0.0.1:8787" } });
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
 
@@ -79,6 +91,106 @@ describe("RequestActivitySection", () => {
     expect(await screen.findByText("已清除 3 条 Magpie 请求记录。")).toBeInTheDocument();
   });
 
+  it("renders the Magpie aggregate, request table, and applies filters", async () => {
+    const bridge = makeBridge({
+      getMagpieSettings: vi.fn(async () => ({
+        enabled: true,
+        baseUrl: "http://127.0.0.1:9910",
+        ledgerDetected: true,
+      })),
+      magpieActivity: vi.fn(async () =>
+        activity({
+          requestCount: 1,
+          cursorState: "ok",
+          lastSyncAt: 1_700_000_000,
+          aggregate: {
+            period: "30d",
+            since: "2026-11-16T00:00:00Z",
+            calls: 10,
+            errors: 1,
+            retried: 0,
+            canceled: 0,
+            inputTokens: 100,
+            outputTokens: 50,
+            cacheReadTokens: 20,
+            cacheWriteTokens: 0,
+            reasoningTokens: 5,
+            costEstimate: 1.2,
+            credits: 0.5,
+            ttftMs: 300,
+            timed: 3,
+            fetchedAt: 1_700_000_000,
+          },
+          facets: {
+            agents: ["claude", "codex"],
+            providers: ["workbuddy-ai"],
+            models: ["deepseek-v4.1-flash"],
+          },
+          requests: [
+            {
+              occurredAt: "2026-12-15T15:30:26+08:00",
+              agent: "claude",
+              provider: "workbuddy-ai",
+              model: "deepseek-v4.1-flash",
+              requestedModel: "DeepSeek V4.1 Flash",
+              servedModel: "deepseek-v4.1-flash",
+              inputTokens: 257,
+              outputTokens: 600,
+              cacheReadTokens: 348544,
+              cacheWriteTokens: 0,
+              reasoningTokens: 207,
+              costEstimate: 0.0014,
+              currency: null,
+              latencyMs: 7873,
+              ttftMs: 6449,
+              firstTextMs: null,
+              status: "200",
+              retryCount: 0,
+              provenance: "/v1/messages",
+            },
+          ],
+        }),
+      ),
+    });
+    render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
+
+    expect(await screen.findByText("Magpie 官方聚合（/v1/magpie/usage）")).toBeInTheDocument();
+    expect(screen.getAllByText("deepseek-v4.1-flash").length).toBeGreaterThan(0);
+    expect(screen.getByText("7,873 ms")).toBeInTheDocument();
+    expect(screen.getByText("100 ms")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "codex" } });
+    await waitFor(() =>
+      expect(bridge.magpieActivity).toHaveBeenLastCalledWith(30, {
+        agent: "codex",
+        provider: null,
+        model: null,
+      }),
+    );
+  });
+
+  it("offers explicit backfill and cursor reset after a feed reset", async () => {
+    const bridge = makeBridge({
+      getMagpieSettings: vi.fn(async () => ({
+        enabled: true,
+        baseUrl: "http://127.0.0.1:9910",
+        ledgerDetected: true,
+      })),
+      syncMagpie: vi.fn(async () => {
+        throw { code: "MAGPIE_FEED_RESET_REQUIRED", message: "cursor expired" };
+      }),
+    });
+    render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "立即同步" }));
+    expect(await screen.findByText(/Magpie 拒绝了当前同步游标/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置游标" }));
+    await waitFor(() => expect(bridge.resetMagpieCursor).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "回填最近 30 天" }));
+    await waitFor(() => expect(bridge.backfillMagpie).toHaveBeenCalledWith("30d"));
+  });
+
   it("shows gateway request totals separately after a sync", async () => {
     const bridge = makeBridge({
       getMagpieSettings: vi.fn(async () => ({
@@ -98,8 +210,10 @@ describe("RequestActivitySection", () => {
             cacheWriteTokens: 5,
           }),
         ),
-      syncMagpie: vi.fn(async () => ({ applied: 2, pages: 1, mode: "ledger" as const, cursor: "c1" })),
+      syncMagpie: vi.fn(async () => ({ applied: 2, pages: 1, mode: "ledger" as const, baseline: false, cursor: "c1" })),
       clearMagpie: vi.fn(async () => 0),
+    resetMagpieCursor: vi.fn(async () => ({ applied: 0, pages: 1, mode: "http" as const, baseline: true, cursor: "c" })),
+    backfillMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "backfill" as const, baseline: false, cursor: null })),
     });
     render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
 

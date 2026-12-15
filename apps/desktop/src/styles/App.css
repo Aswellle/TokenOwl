@@ -4226,3 +4226,102 @@ button:disabled {
   justify-content: flex-end;
   gap: 8px;
 }
+
+.request-activity__card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.request-activity__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-size: var(--step--1, 11px);
+}
+
+.request-activity__aggregate {
+  gap: 10px;
+}
+
+.request-activity__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.request-activity__filters label {
+  display: grid;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: var(--step--1, 11px);
+}
+
+.request-activity__filters select {
+  min-block-size: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--canvas-solid);
+  color: var(--ink);
+  font-size: var(--step-1);
+}
+
+.request-activity__table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+}
+
+.request-activity__table {
+  inline-size: 100%;
+  min-inline-size: 980px;
+  border-collapse: collapse;
+  font-size: var(--step--1, 11px);
+}
+
+.request-activity__table th,
+.request-activity__table td {
+  padding: 7px 10px;
+  border-block-end: 1px solid var(--hairline);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.request-activity__table th {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--canvas-solid);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.request-activity__table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.request-activity__table .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.request-activity__table .mono {
+  font-family: var(--font-mono);
+}
+
+.request-activity__empty {
+  margin: 0;
+  padding: 16px 4px 4px;
+  color: var(--ink-2);
+  font-size: var(--step-1);
+}

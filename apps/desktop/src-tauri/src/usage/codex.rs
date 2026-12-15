@@ -425,6 +425,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[test]
+    fn a_rewritten_or_truncated_session_file_restarts_from_the_beginning() {
+        let home = home("rewrite");
+        let file = write_session(
+            &home,
+            &format!("{META_LINE}\n{TURN_CONTEXT}\n{LAST_LINE}\n"),
+        );
+        let first = scan(&home, &[]);
+        assert_eq!(first.events.len(), 1);
+        std::fs::write(
+            &file,
+            format!("{META_LINE}\n{TURN_CONTEXT}\n{LAST_LINE_2}\n"),
+        )
+        .expect("rewrite");
+        let second = scan(&home, &first.cursors);
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(second.events[0].input_tokens, Some(100));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A half-written trailing line must not be parsed or skipped past: the
     /// cursor stays before it, so completing the line later picks it up.
     #[test]

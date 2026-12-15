@@ -12,7 +12,7 @@ use crate::domain::state::{
     AccountMetadata, Freshness, FreshnessPolicy, RefreshState, RefreshStatus,
 };
 use crate::usage::LocalUsageEvent;
-use crate::usage::magpie::MagpieFeed;
+use crate::usage::magpie::{MagpieAggregate, MagpieFeed};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -121,6 +121,48 @@ pub struct RequestActivityDayRow {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+}
+
+/// Optional exact-match filters for the gateway request list and totals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestActivityFilter {
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// One stored gateway request, already stripped of private identifiers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestEventRow {
+    pub occurred_at: String,
+    pub occurred_at_unix: i64,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub requested_model: Option<String>,
+    pub served_model: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub reasoning_tokens: Option<i64>,
+    pub cost_estimate: Option<f64>,
+    pub currency: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub ttft_ms: Option<i64>,
+    pub first_text_ms: Option<i64>,
+    pub status: Option<String>,
+    pub retry_count: Option<i64>,
+    pub provenance: Option<String>,
+}
+
+/// Distinct values available for the filter controls in one window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestActivityFacets {
+    pub agents: Vec<String>,
+    pub providers: Vec<String>,
+    pub models: Vec<String>,
 }
 
 /// Gateway request totals for one window. Cost stays `None` when the feed
@@ -132,9 +174,14 @@ pub struct RequestActivitySummary {
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
     pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
     pub cost_estimate: Option<f64>,
     pub currency: Option<String>,
     pub last_event_at: Option<i64>,
+    pub latency_ms_total: i64,
+    pub latency_count: i64,
+    pub ttft_ms_total: i64,
+    pub ttft_count: i64,
     pub days: Vec<RequestActivityDayRow>,
 }
 
@@ -912,24 +959,34 @@ impl LocalRepository {
             transaction.execute(
                 "INSERT INTO request_events
                     (source_id, source_event_id, occurred_at, occurred_at_unix,
-                     account_ref, provider, model, input_tokens, output_tokens,
-                     cache_read_tokens, cache_write_tokens, cost_estimate, currency,
-                     latency_ms, status, deleted, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)
+                     account_ref, agent, provider, model, requested_model, served_model,
+                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                     reasoning_tokens, cost_estimate, currency, latency_ms, ttft_ms,
+                     first_text_ms, retry_count, status, provenance, deleted, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0, ?24)
                  ON CONFLICT(source_id, source_event_id) DO UPDATE SET
                     occurred_at = excluded.occurred_at,
                     occurred_at_unix = excluded.occurred_at_unix,
                     account_ref = excluded.account_ref,
+                    agent = excluded.agent,
                     provider = excluded.provider,
                     model = excluded.model,
+                    requested_model = excluded.requested_model,
+                    served_model = excluded.served_model,
                     input_tokens = excluded.input_tokens,
                     output_tokens = excluded.output_tokens,
                     cache_read_tokens = excluded.cache_read_tokens,
                     cache_write_tokens = excluded.cache_write_tokens,
+                    reasoning_tokens = excluded.reasoning_tokens,
                     cost_estimate = excluded.cost_estimate,
                     currency = excluded.currency,
                     latency_ms = excluded.latency_ms,
+                    ttft_ms = excluded.ttft_ms,
+                    first_text_ms = excluded.first_text_ms,
+                    retry_count = excluded.retry_count,
                     status = excluded.status,
+                    provenance = excluded.provenance,
                     deleted = 0,
                     updated_at = excluded.updated_at",
                 params![
@@ -938,24 +995,24 @@ impl LocalRepository {
                     event.occurred_at,
                     occurred_at_unix,
                     event.account_ref,
+                    event.agent,
                     event.provider,
                     event.model,
-                    event
-                        .input_tokens
-                        .and_then(|value| i64::try_from(value).ok()),
-                    event
-                        .output_tokens
-                        .and_then(|value| i64::try_from(value).ok()),
-                    event
-                        .cache_read_tokens
-                        .and_then(|value| i64::try_from(value).ok()),
-                    event
-                        .cache_write_tokens
-                        .and_then(|value| i64::try_from(value).ok()),
+                    event.requested_model,
+                    event.served_model,
+                    opt_i64(event.input_tokens),
+                    opt_i64(event.output_tokens),
+                    opt_i64(event.cache_read_tokens),
+                    opt_i64(event.cache_write_tokens),
+                    opt_i64(event.reasoning_tokens),
                     event.cost_estimate,
                     event.currency,
-                    event.latency_ms.and_then(|value| i64::try_from(value).ok()),
+                    opt_i64(event.latency_ms),
+                    opt_i64(event.ttft_ms),
+                    opt_i64(event.first_text_ms),
+                    opt_i64(event.retry_count),
                     event.status,
+                    event.provenance,
                     updated_at,
                 ],
             )?;
@@ -984,6 +1041,100 @@ impl LocalRepository {
         Ok(feed.events.len())
     }
 
+    /// Stores the aggregate snapshot from `/v1/magpie/usage`. One row per
+    /// source and period; every counter stays nullable.
+    pub fn save_request_aggregate(
+        &self,
+        source_id: &str,
+        period: &str,
+        aggregate: &MagpieAggregate,
+        fetched_at: u64,
+    ) -> Result<(), StorageError> {
+        self.connection.execute(
+            "INSERT INTO request_activity_aggregates
+                (source_id, period, since, fetched_at, calls, errors, retried, canceled,
+                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                 reasoning_tokens, cost_estimate, credits, ttft_ms, timed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(source_id, period) DO UPDATE SET
+                since = excluded.since,
+                fetched_at = excluded.fetched_at,
+                calls = excluded.calls,
+                errors = excluded.errors,
+                retried = excluded.retried,
+                canceled = excluded.canceled,
+                input_tokens = excluded.input_tokens,
+                output_tokens = excluded.output_tokens,
+                cache_read_tokens = excluded.cache_read_tokens,
+                cache_write_tokens = excluded.cache_write_tokens,
+                reasoning_tokens = excluded.reasoning_tokens,
+                cost_estimate = excluded.cost_estimate,
+                credits = excluded.credits,
+                ttft_ms = excluded.ttft_ms,
+                timed = excluded.timed",
+            params![
+                source_id,
+                period,
+                aggregate.since,
+                i64::try_from(fetched_at).unwrap_or(0),
+                opt_i64(aggregate.calls),
+                opt_i64(aggregate.errors),
+                opt_i64(aggregate.retried),
+                opt_i64(aggregate.canceled),
+                opt_i64(aggregate.input_tokens),
+                opt_i64(aggregate.output_tokens),
+                opt_i64(aggregate.cache_read_tokens),
+                opt_i64(aggregate.cache_write_tokens),
+                opt_i64(aggregate.reasoning_tokens),
+                aggregate.cost_estimate,
+                aggregate.credits,
+                opt_i64(aggregate.ttft_ms),
+                opt_i64(aggregate.timed),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Reads the last aggregate snapshot for a source and period.
+    pub fn request_aggregate(
+        &self,
+        source_id: &str,
+        period: &str,
+    ) -> Result<Option<(MagpieAggregate, u64)>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT since, fetched_at, calls, errors, retried, canceled, input_tokens,
+                    output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                    cost_estimate, credits, ttft_ms, timed
+               FROM request_activity_aggregates
+              WHERE source_id = ?1 AND period = ?2",
+        )?;
+        let mut rows = statement.query(params![source_id, period])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let aggregate = MagpieAggregate {
+            period: Some(period.to_owned()),
+            since: row.get(0)?,
+            calls: opt_u64(row.get(2)?),
+            errors: opt_u64(row.get(3)?),
+            retried: opt_u64(row.get(4)?),
+            canceled: opt_u64(row.get(5)?),
+            input_tokens: opt_u64(row.get(6)?),
+            output_tokens: opt_u64(row.get(7)?),
+            cache_read_tokens: opt_u64(row.get(8)?),
+            cache_write_tokens: opt_u64(row.get(9)?),
+            reasoning_tokens: opt_u64(row.get(10)?),
+            cost_estimate: row.get(11)?,
+            credits: row.get(12)?,
+            ttft_ms: opt_u64(row.get(13)?),
+            timed: opt_u64(row.get(14)?),
+        };
+        Ok(Some((
+            aggregate,
+            u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+        )))
+    }
+
     /// Token totals and daily buckets for the gateway ledger. Rows from
     /// different sources never mix: the caller must ask for one `source_id`.
     pub fn request_activity_summary(
@@ -992,64 +1143,107 @@ impl LocalRepository {
         from: u64,
         to: u64,
     ) -> Result<RequestActivitySummary, StorageError> {
+        self.request_activity_summary_filtered(
+            source_id,
+            from,
+            to,
+            &RequestActivityFilter::default(),
+        )
+    }
+
+    /// Filtered totals and daily buckets. A partial cost column or mixed
+    /// currency cannot form a total; leaving it unknown is honest.
+    #[allow(clippy::too_many_lines)]
+    pub fn request_activity_summary_filtered(
+        &self,
+        source_id: &str,
+        from: u64,
+        to: u64,
+        filter: &RequestActivityFilter,
+    ) -> Result<RequestActivitySummary, StorageError> {
         let from_param = i64::try_from(from).unwrap_or(0);
         let to_param = i64::try_from(to).unwrap_or(0);
+        let (clause, filter_values) = request_filter_clause(filter, 4);
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            source_id.to_owned().into(),
+            from_param.into(),
+            to_param.into(),
+        ];
+        values.extend(filter_values.into_iter().map(rusqlite::types::Value::Text));
+        let sql = format!(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(cache_write_tokens), 0),
+                    COALESCE(SUM(reasoning_tokens), 0),
+                    SUM(cost_estimate),
+                    COUNT(cost_estimate),
+                    COUNT(DISTINCT currency),
+                    MIN(currency),
+                    MAX(occurred_at_unix),
+                    COALESCE(SUM(latency_ms), 0),
+                    COUNT(latency_ms),
+                    COALESCE(SUM(ttft_ms), 0),
+                    COUNT(ttft_ms)
+               FROM request_events
+              WHERE source_id = ?1 AND deleted = 0
+                AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3{clause}"
+        );
         let (
             request_count,
             input_tokens,
             output_tokens,
             cache_read_tokens,
             cache_write_tokens,
+            reasoning_tokens,
             cost_sum,
             cost_count,
             currency_count,
             currency,
             last_event_at,
-        ) = self.connection.query_row(
-            "SELECT COUNT(*),
-                        COALESCE(SUM(input_tokens), 0),
-                        COALESCE(SUM(output_tokens), 0),
-                        COALESCE(SUM(cache_read_tokens), 0),
-                        COALESCE(SUM(cache_write_tokens), 0),
-                        SUM(cost_estimate),
-                        COUNT(cost_estimate),
-                        COUNT(DISTINCT currency),
-                        MIN(currency),
-                        MAX(occurred_at_unix)
-                   FROM request_events
-                  WHERE source_id = ?1 AND deleted = 0
-                    AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3",
-            params![source_id, from_param, to_param],
-            |row| {
+            latency_ms_total,
+            latency_count,
+            ttft_ms_total,
+            ttft_count,
+        ) = self
+            .connection
+            .query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                     row.get::<_, i64>(4)?,
-                    row.get::<_, Option<f64>>(5)?,
-                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<f64>>(6)?,
                     row.get::<_, i64>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, Option<i64>>(9)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<i64>>(10)?,
+                    row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
+                    row.get::<_, i64>(13)?,
+                    row.get::<_, i64>(14)?,
                 ))
-            },
-        )?;
-        let mut statement = self.connection.prepare(
+            })?;
+        let day_sql = format!(
             "SELECT occurred_at_unix / 86400 * 86400 AS day_bucket,
                     COUNT(*),
                     COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cache_read_tokens), 0),
-                    COALESCE(SUM(cache_write_tokens), 0)
+                    COALESCE(SUM(cache_write_tokens), 0),
+                    COALESCE(SUM(reasoning_tokens), 0)
                FROM request_events
               WHERE source_id = ?1 AND deleted = 0
-                AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3
+                AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3{clause}
               GROUP BY day_bucket
-              ORDER BY day_bucket DESC",
-        )?;
+              ORDER BY day_bucket DESC"
+        );
+        let mut statement = self.connection.prepare(&day_sql)?;
         let days = statement
-            .query_map(params![source_id, from_param, to_param], |row| {
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
                 Ok(RequestActivityDayRow {
                     day_start_unix: row.get(0)?,
                     request_count: row.get(1)?,
@@ -1057,6 +1251,7 @@ impl LocalRepository {
                     output_tokens: row.get(3)?,
                     cache_read_tokens: row.get(4)?,
                     cache_write_tokens: row.get(5)?,
+                    reasoning_tokens: row.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1066,14 +1261,111 @@ impl LocalRepository {
             output_tokens,
             cache_read_tokens,
             cache_write_tokens,
-            // A partial cost column or mixed currency cannot form a total;
-            // leaving it unknown is honest, while summing part of it is not.
-            cost_estimate: (cost_count == request_count && currency_count == 1)
+            reasoning_tokens,
+            cost_estimate: (cost_count == request_count && currency_count <= 1)
                 .then_some(cost_sum)
                 .flatten(),
             currency: (currency_count == 1).then_some(currency).flatten(),
             last_event_at,
+            latency_ms_total,
+            latency_count,
+            ttft_ms_total,
+            ttft_count,
             days,
+        })
+    }
+
+    /// One page of stored requests, newest first, with optional exact filters.
+    pub fn request_activity_events_filtered(
+        &self,
+        source_id: &str,
+        from: u64,
+        to: u64,
+        filter: &RequestActivityFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<RequestEventRow>, StorageError> {
+        let from_param = i64::try_from(from).unwrap_or(0);
+        let to_param = i64::try_from(to).unwrap_or(0);
+        let (clause, filter_values) = request_filter_clause(filter, 4);
+        let limit_index = 4 + filter_values.len();
+        let offset_index = limit_index + 1;
+        let sql = format!(
+            "SELECT occurred_at, occurred_at_unix, agent, provider, model, requested_model,
+                    served_model, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, reasoning_tokens, cost_estimate, currency,
+                    latency_ms, ttft_ms, first_text_ms, status, retry_count, provenance
+               FROM request_events
+              WHERE source_id = ?1 AND deleted = 0
+                AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3{clause}
+              ORDER BY occurred_at_unix DESC, id DESC
+              LIMIT ?{limit_index} OFFSET ?{offset_index}"
+        );
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            source_id.to_owned().into(),
+            from_param.into(),
+            to_param.into(),
+        ];
+        values.extend(filter_values.into_iter().map(rusqlite::types::Value::Text));
+        values.push(limit.clamp(1, 500).into());
+        values.push(offset.max(0).into());
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok(RequestEventRow {
+                    occurred_at: row.get(0)?,
+                    occurred_at_unix: row.get(1)?,
+                    agent: row.get(2)?,
+                    provider: row.get(3)?,
+                    model: row.get(4)?,
+                    requested_model: row.get(5)?,
+                    served_model: row.get(6)?,
+                    input_tokens: row.get(7)?,
+                    output_tokens: row.get(8)?,
+                    cache_read_tokens: row.get(9)?,
+                    cache_write_tokens: row.get(10)?,
+                    reasoning_tokens: row.get(11)?,
+                    cost_estimate: row.get(12)?,
+                    currency: row.get(13)?,
+                    latency_ms: row.get(14)?,
+                    ttft_ms: row.get(15)?,
+                    first_text_ms: row.get(16)?,
+                    status: row.get(17)?,
+                    retry_count: row.get(18)?,
+                    provenance: row.get(19)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Distinct agent/provider/model values in a window for filter controls.
+    pub fn request_activity_facets(
+        &self,
+        source_id: &str,
+        from: u64,
+        to: u64,
+    ) -> Result<RequestActivityFacets, StorageError> {
+        let from_param = i64::try_from(from).unwrap_or(0);
+        let to_param = i64::try_from(to).unwrap_or(0);
+        let collect = |column: &str| -> Result<Vec<String>, StorageError> {
+            let sql = format!(
+                "SELECT DISTINCT {column} FROM request_events
+                  WHERE source_id = ?1 AND deleted = 0
+                    AND occurred_at_unix >= ?2 AND occurred_at_unix < ?3
+                    AND {column} IS NOT NULL AND {column} <> ''
+                  ORDER BY {column} LIMIT 100"
+            );
+            let mut statement = self.connection.prepare(&sql)?;
+            let rows = statement
+                .query_map(params![source_id, from_param, to_param], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(rows)
+        };
+        Ok(RequestActivityFacets {
+            agents: collect("agent")?,
+            providers: collect("provider")?,
+            models: collect("model")?,
         })
     }
 
@@ -1087,6 +1379,10 @@ impl LocalRepository {
         )?;
         transaction.execute(
             "DELETE FROM request_event_cursors WHERE source_id = ?1",
+            [source_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM request_activity_aggregates WHERE source_id = ?1",
             [source_id],
         )?;
         transaction.commit()?;
@@ -1568,16 +1864,24 @@ mod request_event_tests {
             source_event_id: id.to_owned(),
             occurred_at: "2026-01-02T03:04:05Z".to_owned(),
             account_ref: Some("work".to_owned()),
+            agent: Some("claude".to_owned()),
             provider: Some("openai".to_owned()),
             model: Some("gpt-5".to_owned()),
+            requested_model: Some("gpt-5".to_owned()),
+            served_model: Some("gpt-5".to_owned()),
             input_tokens: Some(tokens),
             output_tokens: Some(2),
             cache_read_tokens: None,
             cache_write_tokens: None,
+            reasoning_tokens: Some(1),
             cost_estimate: Some(0.01),
             currency: Some("USD".to_owned()),
             latency_ms: Some(120),
+            ttft_ms: Some(40),
+            first_text_ms: Some(50),
+            retry_count: Some(0),
             status: Some("ok".to_owned()),
+            provenance: Some("test".to_owned()),
         }
     }
 
@@ -1588,6 +1892,8 @@ mod request_event_tests {
             events: vec![event("e1", 10), event("e2", 20)],
             tombstones: Vec::new(),
             next_cursor: Some("cursor-1".to_owned()),
+            has_more: false,
+            total: None,
         };
         assert_eq!(
             repository
@@ -1613,6 +1919,8 @@ mod request_event_tests {
             events: vec![event("e1", 50)],
             tombstones: vec!["e2".to_owned()],
             next_cursor: Some("cursor-2".to_owned()),
+            has_more: false,
+            total: None,
         };
         repository
             .apply_request_feed("magpie", &second, 200)
@@ -1640,6 +1948,8 @@ mod request_event_tests {
                     events: vec![event("e1", 10)],
                     tombstones: Vec::new(),
                     next_cursor: None,
+                    has_more: false,
+                    total: None,
                 },
                 100,
             )
@@ -1662,16 +1972,24 @@ mod request_event_retention_tests {
             source_event_id: id.to_owned(),
             occurred_at: occurred_at.to_owned(),
             account_ref: None,
+            agent: None,
             provider: None,
             model: None,
+            requested_model: None,
+            served_model: None,
             input_tokens: Some(1),
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            reasoning_tokens: None,
             cost_estimate: None,
             currency: None,
             latency_ms: None,
+            ttft_ms: None,
+            first_text_ms: None,
+            retry_count: None,
             status: None,
+            provenance: None,
         }
     }
 
@@ -1689,6 +2007,8 @@ mod request_event_retention_tests {
                     ],
                     tombstones: Vec::new(),
                     next_cursor: Some("cursor".to_owned()),
+                    has_more: false,
+                    total: None,
                 },
                 100,
             )
@@ -1720,5 +2040,174 @@ mod request_event_retention_tests {
             .request_activity_summary("magpie", 0, u64::MAX / 2)
             .expect("summary");
         assert_eq!(summary.request_count, 0);
+    }
+}
+
+fn opt_i64(value: Option<u64>) -> Option<i64> {
+    value.and_then(|number| i64::try_from(number).ok())
+}
+
+fn opt_u64(value: Option<i64>) -> Option<u64> {
+    value.and_then(|number| u64::try_from(number).ok())
+}
+
+fn request_filter_clause(
+    filter: &RequestActivityFilter,
+    start_index: usize,
+) -> (String, Vec<String>) {
+    use std::fmt::Write as _;
+    let mut clause = String::new();
+    let mut values = Vec::new();
+    let mut index = start_index;
+    for (column, value) in [
+        ("agent", filter.agent.as_deref()),
+        ("provider", filter.provider.as_deref()),
+        ("model", filter.model.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            let _ = write!(clause, " AND {column} = ?{index}");
+            values.push(value.to_owned());
+            index += 1;
+        }
+    }
+    (clause, values)
+}
+
+#[cfg(test)]
+mod request_activity_filter_tests {
+    use super::*;
+    use crate::usage::magpie::{MagpieAggregate, MagpieFeed, RequestEvent};
+
+    fn event(id: &str, agent: &str, model: &str, reasoning: u64) -> RequestEvent {
+        RequestEvent {
+            source_event_id: id.to_owned(),
+            occurred_at: "2026-01-02T03:04:05Z".to_owned(),
+            account_ref: None,
+            agent: Some(agent.to_owned()),
+            provider: Some("openai".to_owned()),
+            model: Some(model.to_owned()),
+            requested_model: Some(model.to_owned()),
+            served_model: Some(model.to_owned()),
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: Some(4),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(reasoning),
+            cost_estimate: Some(0.01),
+            currency: Some("USD".to_owned()),
+            latency_ms: Some(100),
+            ttft_ms: Some(40),
+            first_text_ms: None,
+            retry_count: Some(0),
+            status: Some("200".to_owned()),
+            provenance: Some("/v1/messages".to_owned()),
+        }
+    }
+
+    #[test]
+    fn filters_apply_to_totals_and_the_request_list() {
+        let repository = LocalRepository::open_in_memory().expect("open");
+        repository
+            .apply_request_feed(
+                "magpie",
+                &MagpieFeed {
+                    events: vec![
+                        event("a", "claude", "gpt-5", 3),
+                        event("b", "codex", "gpt-5-mini", 1),
+                    ],
+                    tombstones: Vec::new(),
+                    next_cursor: Some("c1".to_owned()),
+                    has_more: false,
+                    total: None,
+                },
+                100,
+            )
+            .expect("apply");
+        let filter = RequestActivityFilter {
+            agent: Some("codex".to_owned()),
+            provider: None,
+            model: Some("gpt-5-mini".to_owned()),
+        };
+        let summary = repository
+            .request_activity_summary_filtered("magpie", 0, 2_000_000_000, &filter)
+            .expect("summary");
+        assert_eq!(summary.request_count, 1);
+        assert_eq!(summary.reasoning_tokens, 1);
+        assert_eq!(summary.latency_ms_total, 100);
+        assert_eq!(summary.ttft_ms_total, 40);
+        assert_eq!(summary.cost_estimate, Some(0.01));
+        let rows = repository
+            .request_activity_events_filtered("magpie", 0, 2_000_000_000, &filter, 10, 0)
+            .expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].agent.as_deref(), Some("codex"));
+        assert_eq!(rows[0].reasoning_tokens, Some(1));
+        let all = repository
+            .request_activity_events_filtered(
+                "magpie",
+                0,
+                2_000_000_000,
+                &RequestActivityFilter::default(),
+                1,
+                0,
+            )
+            .expect("rows");
+        assert_eq!(all.len(), 1);
+        let facets = repository
+            .request_activity_facets("magpie", 0, 2_000_000_000)
+            .expect("facets");
+        assert_eq!(facets.agents, vec!["claude", "codex"]);
+        assert_eq!(facets.models, vec!["gpt-5", "gpt-5-mini"]);
+    }
+
+    #[test]
+    fn aggregate_snapshots_round_trip_and_clear_with_the_ledger() {
+        let repository = LocalRepository::open_in_memory().expect("open");
+        let aggregate = MagpieAggregate {
+            period: Some("30d".to_owned()),
+            since: Some("2026-01-01T00:00:00Z".to_owned()),
+            calls: Some(42),
+            errors: Some(1),
+            retried: None,
+            canceled: Some(0),
+            input_tokens: Some(1000),
+            output_tokens: Some(200),
+            cache_read_tokens: Some(50),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(25),
+            cost_estimate: Some(1.25),
+            credits: Some(0.5),
+            ttft_ms: Some(900),
+            timed: Some(3),
+        };
+        repository
+            .save_request_aggregate("magpie", "30d", &aggregate, 123)
+            .expect("save");
+        let (stored, fetched_at) = repository
+            .request_aggregate("magpie", "30d")
+            .expect("read")
+            .expect("some");
+        assert_eq!(stored, aggregate);
+        assert_eq!(fetched_at, 123);
+        repository
+            .apply_request_feed(
+                "magpie",
+                &MagpieFeed {
+                    events: vec![event("a", "claude", "gpt-5", 3)],
+                    tombstones: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    total: None,
+                },
+                100,
+            )
+            .expect("apply");
+        repository.clear_request_events("magpie").expect("clear");
+        assert!(
+            repository
+                .request_aggregate("magpie", "30d")
+                .expect("read")
+                .is_none()
+        );
     }
 }

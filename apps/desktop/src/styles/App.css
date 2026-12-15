@@ -2301,7 +2301,8 @@ button:disabled {
 .heatmap__grid {
   display: grid;
   gap: 3px;
-  width: max-content;
+  inline-size: 100%;
+  min-inline-size: 0;
   padding: 2px;
 }
 
@@ -2873,21 +2874,21 @@ button:disabled {
 .heatmap__scroll {
   flex: 1 1 auto;
   display: flex;
-  min-height: 190px;
+  min-height: 0;
 }
 
 .heatmap__grid {
   flex: 1 1 auto;
-  width: 100%;
-  min-width: max-content;
-  height: 100%;
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: auto;
 }
 
 .heat-cell {
   width: 100%;
   height: 100%;
-  min-width: 12px;
-  min-height: 12px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 3px;
@@ -4071,8 +4072,16 @@ button:disabled {
 
 .request-activity {
   display: grid;
+  /* minmax(0, 1fr) keeps the table's intrinsic width from blowing out the
+     whole view into a horizontal scrollbar. */
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
   gap: 12px;
   margin-block-start: 18px;
+}
+
+.request-activity > * {
+  min-inline-size: 0;
 }
 
 .request-activity__head {
@@ -4098,6 +4107,7 @@ button:disabled {
 .request-activity__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  min-inline-size: 0;
   gap: 12px;
 }
 
@@ -4125,7 +4135,9 @@ button:disabled {
 }
 
 .request-activity__card--magpie {
-  grid-column: span 1;
+  /* The Magpie controls are the widest content; give them the full row so
+     the address field and actions are never squeezed. */
+  grid-column: 1 / -1;
 }
 
 .request-activity__toggle {
@@ -4182,7 +4194,7 @@ button:disabled {
 
 .request-activity__totals {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 8px;
   margin: 2px 0 0;
   padding: 8px 0 0;
@@ -4252,7 +4264,8 @@ button:disabled {
 
 .request-activity__filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  min-inline-size: 0;
   gap: 10px;
   padding: 12px;
   border: 1px solid var(--hairline);
@@ -4263,13 +4276,18 @@ button:disabled {
 .request-activity__filters label {
   display: grid;
   gap: 4px;
+  min-inline-size: 0;
   color: var(--ink-2);
   font-size: var(--step--1, 11px);
 }
 
 .request-activity__filters select {
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
   min-block-size: 32px;
   padding: 4px 8px;
+  text-overflow: ellipsis;
   border: 1px solid var(--hairline);
   border-radius: 8px;
   background: var(--canvas-solid);
@@ -4278,6 +4296,8 @@ button:disabled {
 }
 
 .request-activity__table-wrap {
+  max-inline-size: 100%;
+  min-inline-size: 0;
   overflow-x: auto;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-card);
@@ -4324,4 +4344,69 @@ button:disabled {
   padding: 16px 4px 4px;
   color: var(--ink-2);
   font-size: var(--step-1);
+}
+
+
+/* At the default desktop window (~760px) the eleven-column table cannot fit
+   without clipping. Switch each row to a labelled card so every field stays
+   visible; wide windows keep the tabular layout. */
+@media (max-width: 1040px) {
+  .request-activity__table {
+    display: block;
+    min-inline-size: 0;
+  }
+
+  .request-activity__table thead {
+    display: none;
+  }
+
+  .request-activity__table tbody {
+    display: grid;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .request-activity__table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .request-activity__table td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .request-activity__table td::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
+
+  .request-activity__table td.num {
+    text-align: start;
+  }
+
+  .request-activity__table td:first-child,
+  .request-activity__table td:nth-child(4) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 620px) {
+  .request-activity__table tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

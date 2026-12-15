@@ -434,7 +434,7 @@ export function HistorySection({
                 <div
                   className="heatmap__grid"
                   style={{
-                    gridTemplateColumns: `22px repeat(${grid.weeks}, minmax(12px, 1fr))`,
+                    gridTemplateColumns: `22px repeat(${grid.weeks}, minmax(0, 1fr))`,
                     gridTemplateRows: "auto repeat(7, minmax(12px, 1fr))",
                   }}
                 >

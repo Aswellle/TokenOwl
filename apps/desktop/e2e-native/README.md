@@ -16,11 +16,19 @@ pnpm e2e:native                        # runs e2e-native/*.spec.ts, one worker
 pnpm e2e:native --grep "bubble"        # one scenario
 ```
 
-`build:native` merges `src-tauri/tauri.native.conf.json`, which sets `build.devUrl` to null. A plain
+`build:native` merges `src-tauri/tauri.native.conf.json`, which sets `build.devUrl` to null, and stages the result at `src-tauri/target/native/tokenowl.exe` (refusing to stage a binary that still contains `127.0.0.1:1420`). A plain
 `tauri build --debug` keeps `build.devUrl` in the binary, so the window waits
 for the Vite dev server on port 1420 and shows a blank page when none is
 running — the suite then times out with "the dashboard never rendered" and no
 useful cause. The script makes the native run depend only on the built assets.
+
+**Never launch `src-tauri/target/debug/tokenowl.exe`.** Full `cargo test`
+always rebuilds binary targets (to expose `CARGO_BIN_EXE_*` to integration
+tests) with the default `tauri.conf.json`, overwriting that path with a
+`devUrl` build; launched without Vite it shows a browser "connection refused"
+page that looks like the app reverted to its original form. `pnpm run:native`
+launches the staged embedded binary (set `TOKENOWL_NATIVE_CDP_PORT` to expose
+WebView2 CDP for automation).
 
 ## Isolation
 

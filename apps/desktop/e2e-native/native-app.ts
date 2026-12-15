@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { chromium, type Browser, type Page } from "@playwright/test";
 
 const execFileAsync = promisify(execFile);
-const EXE = fileURLToPath(new URL("../src-tauri/target/debug/tokenowl.exe", import.meta.url));
+const EXE = fileURLToPath(new URL("../src-tauri/target/native/tokenowl.exe", import.meta.url));
 const WINDOW_SCRIPT = fileURLToPath(new URL("./windows-window.ps1", import.meta.url));
 const RESIZE_SCRIPT = fileURLToPath(new URL("./windows-resize.ps1", import.meta.url));
 

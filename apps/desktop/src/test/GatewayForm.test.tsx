@@ -24,6 +24,8 @@ vi.mock("../lib/tauri", () => ({
     showBubble: vi.fn().mockResolvedValue(undefined),
     persistBubblePosition: vi.fn().mockResolvedValue(undefined),
     openProjectPage: vi.fn().mockResolvedValue(undefined),
+    startDashboardDrag: vi.fn().mockResolvedValue(undefined),
+    titlebarDoubleClick: vi.fn().mockResolvedValue(undefined),
   },
   tauriBridge: {
     listAccounts: mockListAccounts,

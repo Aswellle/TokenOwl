@@ -41,6 +41,8 @@ vi.mock("../lib/tauri", () => ({
     showBubble: vi.fn(),
     persistBubblePosition: vi.fn(),
     openProjectPage: vi.fn(),
+    startDashboardDrag: vi.fn(),
+    titlebarDoubleClick: vi.fn(),
   },
   tauriBridge: {
     listAccounts: mockListAccounts,
@@ -96,6 +98,43 @@ const mockAccount = {
   source: "OFFICIAL_API",
   lastUpdatedAt: 1_762_000_000,
 };
+
+describe("titlebar window controls", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockManifestProfiles.mockResolvedValue({ profiles: [], skipped: [] });
+  });
+
+  it("drags from the non-interactive strip and asks Rust for the double-click cycle", async () => {
+    const tauri = await import("../lib/tauri");
+    vi.mocked(tauri.isTauri).mockReturnValue(true);
+    mockListAccounts.mockResolvedValue([mockAccount]);
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Test Account")).toBeInTheDocument());
+
+    const spacer = document.querySelector(".titlebar__spacer") as HTMLElement;
+    expect(spacer).toBeTruthy();
+    fireEvent.mouseDown(spacer, { button: 0, detail: 1 });
+    expect(tauri.shell.startDashboardDrag).toHaveBeenCalledOnce();
+
+    fireEvent.doubleClick(spacer);
+    expect(tauri.shell.titlebarDoubleClick).toHaveBeenCalledOnce();
+  });
+
+  it("never hijacks a control inside the titlebar", async () => {
+    const tauri = await import("../lib/tauri");
+    vi.mocked(tauri.isTauri).mockReturnValue(true);
+    mockListAccounts.mockResolvedValue([mockAccount]);
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Test Account")).toBeInTheDocument());
+
+    const pill = screen.getByRole("button", { name: /^Bubble$/ });
+    fireEvent.mouseDown(pill, { button: 0, detail: 1 });
+    fireEvent.doubleClick(pill);
+    expect(tauri.shell.startDashboardDrag).not.toHaveBeenCalled();
+    expect(tauri.shell.titlebarDoubleClick).not.toHaveBeenCalled();
+  });
+});
 
 describe("Dashboard state machine", () => {
   beforeEach(() => {

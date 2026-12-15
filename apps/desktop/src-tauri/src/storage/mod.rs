@@ -1077,6 +1077,46 @@ impl LocalRepository {
         })
     }
 
+    /// Removes the gateway ledger and its cursor for one source. The next
+    /// sync starts from the beginning of the feed/file.
+    pub fn clear_request_events(&self, source_id: &str) -> Result<usize, StorageError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let changed = transaction.execute(
+            "DELETE FROM request_events WHERE source_id = ?1",
+            [source_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM request_event_cursors WHERE source_id = ?1",
+            [source_id],
+        )?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Bounds gateway-ledger growth: drops rows older than `retention_secs`,
+    /// then keeps at most `max_rows` newest (by event time).
+    pub fn prune_request_events(
+        &self,
+        now: u64,
+        retention_secs: u64,
+        max_rows: i64,
+    ) -> Result<usize, StorageError> {
+        let cutoff = now.saturating_sub(retention_secs);
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut removed = transaction.execute(
+            "DELETE FROM request_events WHERE occurred_at_unix < ?1",
+            [i64::try_from(cutoff).unwrap_or(0)],
+        )?;
+        removed += transaction.execute(
+            "DELETE FROM request_events WHERE id NOT IN (
+                 SELECT id FROM request_events ORDER BY occurred_at_unix DESC, id DESC LIMIT ?1
+             )",
+            [max_rows.max(0)],
+        )?;
+        transaction.commit()?;
+        Ok(removed)
+    }
+
     /// Bounds history growth: drops rows older than `retention_secs`, then
     /// keeps at most `max_rows` newest.
     pub fn prune_notifications(
@@ -1609,5 +1649,76 @@ mod request_event_tests {
             .expect("summary");
         assert_eq!(other.request_count, 0);
         assert_eq!(other.input_tokens, 0);
+    }
+}
+
+#[cfg(test)]
+mod request_event_retention_tests {
+    use super::*;
+    use crate::usage::magpie::{MagpieFeed, RequestEvent};
+
+    fn event(id: &str, occurred_at: &str) -> RequestEvent {
+        RequestEvent {
+            source_event_id: id.to_owned(),
+            occurred_at: occurred_at.to_owned(),
+            account_ref: None,
+            provider: None,
+            model: None,
+            input_tokens: Some(1),
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_estimate: None,
+            currency: None,
+            latency_ms: None,
+            status: None,
+        }
+    }
+
+    #[test]
+    fn retention_prunes_old_rows_and_clear_removes_the_cursor() {
+        let repository = LocalRepository::open_in_memory().expect("open");
+        repository
+            .apply_request_feed(
+                "magpie",
+                &MagpieFeed {
+                    events: vec![
+                        event("old", "2025-01-01T00:00:00Z"),
+                        event("mid", "2026-06-01T00:00:00Z"),
+                        event("new", "2026-12-01T00:00:00Z"),
+                    ],
+                    tombstones: Vec::new(),
+                    next_cursor: Some("cursor".to_owned()),
+                },
+                100,
+            )
+            .expect("apply");
+        let now = 1_800_000_000u64;
+        let removed = repository
+            .prune_request_events(now, 366 * 86_400, 10)
+            .expect("prune");
+        assert_eq!(removed, 1);
+        let summary = repository
+            .request_activity_summary("magpie", 0, u64::MAX / 2)
+            .expect("summary");
+        assert_eq!(summary.request_count, 2);
+
+        repository
+            .prune_request_events(now, 366 * 86_400, 1)
+            .expect("prune");
+        let summary = repository
+            .request_activity_summary("magpie", 0, u64::MAX / 2)
+            .expect("summary");
+        assert_eq!(summary.request_count, 1);
+
+        assert_eq!(repository.clear_request_events("magpie").expect("clear"), 1);
+        assert_eq!(
+            repository.request_event_cursor("magpie").expect("cursor"),
+            None
+        );
+        let summary = repository
+            .request_activity_summary("magpie", 0, u64::MAX / 2)
+            .expect("summary");
+        assert_eq!(summary.request_count, 0);
     }
 }

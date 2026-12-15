@@ -493,7 +493,8 @@ export interface MagpieSettings {
 export interface MagpieSyncResult {
   applied: number;
   pages: number;
-  mode: "ledger" | "http";
+  mode: "ledger" | "http" | "backfill";
+  baseline: boolean;
   cursor: string | null;
 }
 
@@ -504,6 +505,65 @@ export interface MagpieActivityDay {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  reasoningTokens: number;
+}
+
+/** Snapshot of Magpie's own `/v1/magpie/usage` aggregate. Every counter is
+ * nullable; missing stays null and is never displayed as zero. */
+export interface MagpieAggregate {
+  period: string | null;
+  since: string | null;
+  calls: number | null;
+  errors: number | null;
+  retried: number | null;
+  canceled: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  reasoningTokens: number | null;
+  costEstimate: number | null;
+  credits: number | null;
+  ttftMs: number | null;
+  timed: number | null;
+  fetchedAt: number;
+}
+
+/** One stored gateway request. No prompt, body, header, key, IP or account
+ * identifier is ever present. */
+export interface MagpieRequest {
+  occurredAt: string;
+  agent: string | null;
+  provider: string | null;
+  model: string | null;
+  requestedModel: string | null;
+  servedModel: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  reasoningTokens: number | null;
+  costEstimate: number | null;
+  currency: string | null;
+  latencyMs: number | null;
+  ttftMs: number | null;
+  firstTextMs: number | null;
+  status: string | null;
+  retryCount: number | null;
+  provenance: string | null;
+}
+
+export interface MagpieFacets {
+  agents: string[];
+  providers: string[];
+  models: string[];
+}
+
+export interface MagpieActivityFilters {
+  agent?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  limit?: number;
 }
 
 /** Gateway request totals. Never merged with local agent usage or provider
@@ -516,10 +576,20 @@ export interface MagpieActivity {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  reasoningTokens: number;
   costEstimate: number | null;
   currency: string | null;
   lastEventAt: number | null;
+  latencyMsTotal: number;
+  latencyCount: number;
+  ttftMsTotal: number;
+  ttftCount: number;
   cursor: string | null;
+  cursorState: "uninitialized" | "file" | "ok";
+  lastSyncAt: number | null;
+  aggregate: MagpieAggregate | null;
+  facets: MagpieFacets;
+  requests: MagpieRequest[];
   days: MagpieActivityDay[];
 }
 
@@ -550,9 +620,13 @@ export interface DashboardBridge {
   getMagpieSettings(): Promise<MagpieSettings>;
   setMagpieSettings(enabled: boolean, baseUrl: string | null): Promise<MagpieSettings>;
   syncMagpie(): Promise<MagpieSyncResult>;
+  /** Explicitly re-baselines the cursor at `now` after a feed reset. */
+  resetMagpieCursor(): Promise<MagpieSyncResult>;
+  /** Explicit historical backfill through the paged history view. */
+  backfillMagpie(period?: "7d" | "30d"): Promise<MagpieSyncResult>;
   /** Deletes the stored gateway ledger and its cursor; returns rows removed. */
   clearMagpie(): Promise<number>;
-  magpieActivity(days?: number): Promise<MagpieActivity>;
+  magpieActivity(days?: number, filters?: MagpieActivityFilters): Promise<MagpieActivity>;
   deleteAccount(accountId: string): Promise<void>;
   /** Replaces an account's API key in place (history preserved) and returns
    * the account after the validating refresh. */

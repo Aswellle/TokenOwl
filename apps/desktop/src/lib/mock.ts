@@ -378,7 +378,31 @@ export function createMockBridge(): DashboardBridge {
       return { enabled, baseUrl, ledgerDetected: false };
     },
     async syncMagpie() {
-      return { applied: 0, pages: 0, mode: "ledger" as const, cursor: null };
+      return {
+        applied: 0,
+        pages: 0,
+        mode: "ledger" as const,
+        baseline: false,
+        cursor: null,
+      };
+    },
+    async resetMagpieCursor() {
+      return {
+        applied: 0,
+        pages: 1,
+        mode: "http" as const,
+        baseline: true,
+        cursor: "demo-cursor",
+      };
+    },
+    async backfillMagpie() {
+      return {
+        applied: 0,
+        pages: 0,
+        mode: "backfill" as const,
+        baseline: false,
+        cursor: null,
+      };
     },
     async clearMagpie() {
       return 0;
@@ -393,10 +417,20 @@ export function createMockBridge(): DashboardBridge {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        reasoningTokens: 0,
         costEstimate: null,
         currency: null,
         lastEventAt: null,
+        latencyMsTotal: 0,
+        latencyCount: 0,
+        ttftMsTotal: 0,
+        ttftCount: 0,
         cursor: null,
+        cursorState: "uninitialized",
+        lastSyncAt: null,
+        aggregate: null,
+        facets: { agents: [], providers: [], models: [] },
+        requests: [],
         days: [],
       };
     },

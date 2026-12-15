@@ -9,6 +9,7 @@ import type {
   AgentImportPreview,
   AgentImportSelectionInput,
   MagpieActivity,
+  MagpieActivityFilters,
   MagpieSettings,
   MagpieSyncResult,
   DiagnosticsExportResult,
@@ -84,9 +85,22 @@ export const tauriBridge: DashboardBridge = {  listAccounts: () => invoke<Accoun
   setMagpieSettings: (enabled: boolean, baseUrl: string | null) =>
     invoke<MagpieSettings>("magpie_settings_set", { enabled, baseUrl }),
   syncMagpie: () => invoke<MagpieSyncResult>("magpie_sync"),
+  resetMagpieCursor: () => invoke<MagpieSyncResult>("magpie_reset_cursor"),
+  backfillMagpie: (period?: "7d" | "30d") =>
+    invoke<MagpieSyncResult>("magpie_backfill", period ? { period } : undefined),
   clearMagpie: () => invoke<number>("magpie_clear"),
-  magpieActivity: (days?: number) =>
-    invoke<MagpieActivity>("magpie_activity", days ? { days } : undefined),
+  magpieActivity: (days?: number, filters?: MagpieActivityFilters) => {
+    const args: Record<string, string | number> = {};
+    if (days) args.days = days;
+    if (filters?.agent) args.agent = filters.agent;
+    if (filters?.provider) args.provider = filters.provider;
+    if (filters?.model) args.model = filters.model;
+    if (filters?.limit) args.limit = filters.limit;
+    return invoke<MagpieActivity>(
+      "magpie_activity",
+      Object.keys(args).length > 0 ? args : undefined,
+    );
+  },
   deleteAccount: (accountId: string) => invoke<void>("accounts_delete", { accountId }),
   updateAccountCredential: (accountId: string, apiKey: string) =>
     invoke<CredentialUpdateResult>("accounts_update_credential", { accountId, apiKey }),

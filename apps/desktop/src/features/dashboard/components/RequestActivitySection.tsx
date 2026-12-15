@@ -1,12 +1,20 @@
-import { useEffect, useState } from "react";
-import { bridgeErrorText } from "../../../lib/tauri";
+import { useEffect, useRef, useState } from "react";
+import { bridgeErrorCode, bridgeErrorText } from "../../../lib/tauri";
 import { copy } from "../../../styles/copy";
-import type { DashboardBridge, MagpieActivity, MagpieSettings } from "../../../types";
+import type {
+  DashboardBridge,
+  MagpieActivity,
+  MagpieSettings,
+} from "../../../types";
+
+const RANGES = [7, 30, 90] as const;
+const AUTO_SYNC_MS = 20_000;
 
 /**
  * Three distinct activity provenances, deliberately never summed:
  * provider-reported quota, local agent sessions, and the optional Magpie
- * gateway ledger. The Magpie controls are opt-in and loopback-only in Rust.
+ * gateway ledger. Magpie's official aggregate and per-request cursor feed
+ * stay separate from the local agent totals.
  */
 export function RequestActivitySection({
   bridge,
@@ -20,20 +28,28 @@ export function RequestActivitySection({
   const [enabled, setEnabled] = useState(false);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [feedReset, setFeedReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [days, setDays] = useState<number>(30);
+  const [agent, setAgent] = useState("");
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
+  const syncing = useRef(false);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([bridge.getMagpieSettings(), bridge.magpieActivity(30)])
-      .then(([nextSettings, nextActivity]) => {
+    bridge
+      .getMagpieSettings()
+      .then((next) => {
         if (!active) return;
-        setSettings(nextSettings);
-        setEnabled(nextSettings.enabled);
-        setUrl(nextSettings.baseUrl ?? "");
-        setActivity(nextActivity);
+        setSettings(next);
+        setEnabled(next.enabled);
+        setUrl(next.baseUrl ?? "");
       })
       .catch((cause) => {
         if (active) setError(`${copy.requestActivity.loadFailed} ${bridgeErrorText(cause)}`);
@@ -42,6 +58,62 @@ export function RequestActivitySection({
       active = false;
     };
   }, [bridge, reloadSignal]);
+
+  useEffect(() => {
+    let active = true;
+    bridge
+      .magpieActivity(days, {
+        agent: agent || null,
+        provider: provider || null,
+        model: model || null,
+      })
+      .then((next) => {
+        if (active) setActivity(next);
+      })
+      .catch((cause) => {
+        if (active) setError(`${copy.requestActivity.loadFailed} ${bridgeErrorText(cause)}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bridge, reloadSignal, days, agent, provider, model]);
+
+  // Low-frequency incremental sync while the window is visible. Hidden
+  // windows skip the tick entirely; no busy polling.
+  useEffect(() => {
+    if (!settings?.enabled) return;
+    const tick = async () => {
+      if (document.visibilityState !== "visible" || syncing.current) return;
+      syncing.current = true;
+      try {
+        const result = await bridge.syncMagpie();
+        setFeedReset(false);
+        if (result.applied > 0 || result.baseline) {
+          const next = await bridge.magpieActivity(days, {
+            agent: agent || null,
+            provider: provider || null,
+            model: model || null,
+          });
+          setActivity(next);
+        }
+      } catch (cause) {
+        if (bridgeErrorCode(cause) === "MAGPIE_FEED_RESET_REQUIRED") setFeedReset(true);
+      } finally {
+        syncing.current = false;
+      }
+    };
+    const timer = window.setInterval(() => void tick(), AUTO_SYNC_MS);
+    return () => window.clearInterval(timer);
+  }, [bridge, settings?.enabled, days, agent, provider, model]);
+
+  const reload = async () => {
+    const next = await bridge.magpieActivity(days, {
+      agent: agent || null,
+      provider: provider || null,
+      model: model || null,
+    });
+    setActivity(next);
+  };
 
   const save = async () => {
     setBusy(true);
@@ -66,12 +138,54 @@ export function RequestActivitySection({
     setNotice(null);
     try {
       const result = await bridge.syncMagpie();
-      setNotice(copy.requestActivity.synced(result.applied));
-      setActivity(await bridge.magpieActivity(30));
+      setFeedReset(false);
+      setNotice(
+        result.baseline
+          ? copy.requestActivity.baseline
+          : copy.requestActivity.synced(result.applied),
+      );
+      await reload();
     } catch (cause) {
-      setError(`${copy.requestActivity.syncFailed} ${bridgeErrorText(cause)}`);
+      if (bridgeErrorCode(cause) === "MAGPIE_FEED_RESET_REQUIRED") {
+        setFeedReset(true);
+        setError(copy.requestActivity.feedReset);
+      } else {
+        setError(`${copy.requestActivity.syncFailed} ${bridgeErrorText(cause)}`);
+      }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const backfill = async () => {
+    setBackfilling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.backfillMagpie("30d");
+      setFeedReset(false);
+      setNotice(copy.requestActivity.backfilled(result.applied));
+      await reload();
+    } catch (cause) {
+      setError(`${copy.requestActivity.backfillFailed} ${bridgeErrorText(cause)}`);
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
+  const resetCursor = async () => {
+    setResetting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await bridge.resetMagpieCursor();
+      setFeedReset(false);
+      setNotice(copy.requestActivity.cursorReset);
+      await reload();
+    } catch (cause) {
+      setError(`${copy.requestActivity.cursorResetFailed} ${bridgeErrorText(cause)}`);
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -81,9 +195,10 @@ export function RequestActivitySection({
     setNotice(null);
     try {
       const removed = await bridge.clearMagpie();
-      setActivity(await bridge.magpieActivity(30));
       setConfirmClear(false);
+      setFeedReset(false);
       setNotice(copy.requestActivity.cleared(removed));
+      await reload();
     } catch (cause) {
       setError(`${copy.requestActivity.clearFailed} ${bridgeErrorText(cause)}`);
     } finally {
@@ -92,6 +207,19 @@ export function RequestActivitySection({
   };
 
   const number = (value: number) => value.toLocaleString("zh-CN");
+  const optional = (value: number | null | undefined) =>
+    value === null || value === undefined ? "—" : number(value);
+  const average = (total: number, count: number) =>
+    count > 0 ? `${number(Math.round(total / count))} ms` : "—";
+  const time = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN");
+  };
+  const aggregate = activity?.aggregate ?? null;
+  const avgAggregateTtft =
+    aggregate?.ttftMs != null && aggregate.timed != null && aggregate.timed > 0
+      ? `${number(Math.round(aggregate.ttftMs / aggregate.timed))} ms`
+      : "—";
 
   return (
     <section className="request-activity" aria-label={copy.requestActivity.title}>
@@ -119,9 +247,6 @@ export function RequestActivitySection({
             />
             <span>{copy.requestActivity.enable}</span>
           </label>
-          {settings?.ledgerDetected && (
-            <p className="request-activity__hint">{copy.requestActivity.ledgerDetected}</p>
-          )}
           <label className="request-activity__field">
             <span>{copy.requestActivity.addressLabel}</span>
             <input
@@ -154,6 +279,22 @@ export function RequestActivitySection({
             <button
               className="btn btn--quiet"
               type="button"
+              disabled={busy || backfilling || !settings?.enabled}
+              onClick={() => void backfill()}
+            >
+              {backfilling ? copy.requestActivity.backfilling : copy.requestActivity.backfill}
+            </button>
+            <button
+              className="btn btn--quiet"
+              type="button"
+              disabled={busy || resetting || !settings?.enabled}
+              onClick={() => void resetCursor()}
+            >
+              {resetting ? copy.requestActivity.resetting : copy.requestActivity.resetCursor}
+            </button>
+            <button
+              className="btn btn--quiet"
+              type="button"
               disabled={
                 busy ||
                 clearing ||
@@ -165,6 +306,24 @@ export function RequestActivitySection({
               {copy.requestActivity.clearButton}
             </button>
           </div>
+          {!settings?.enabled && (
+            <p className="request-activity__hint">{copy.requestActivity.disabledHint}</p>
+          )}
+          {feedReset && (
+            <p className="form__error" role="alert">
+              {copy.requestActivity.feedReset}
+            </p>
+          )}
+          {error && !feedReset && (
+            <p className="form__error" role="alert">
+              {error}
+            </p>
+          )}
+          {notice && (
+            <p className="request-activity__notice" role="status">
+              {notice}
+            </p>
+          )}
           {confirmClear && (
             <div
               className="request-activity__confirm"
@@ -192,48 +351,237 @@ export function RequestActivitySection({
               </div>
             </div>
           )}
-          {!settings?.enabled && (
-            <p className="request-activity__hint">{copy.requestActivity.disabledHint}</p>
-          )}
-          {error && (
-            <p className="form__error" role="alert">
-              {error}
-            </p>
-          )}
-          {notice && (
-            <p className="request-activity__notice" role="status">
-              {notice}
-            </p>
-          )}
-          {activity && (settings?.enabled || activity.requestCount > 0) && (
-            <dl className="request-activity__totals">
-              <div>
-                <dt>{copy.requestActivity.totalsRequests}</dt>
-                <dd>{number(activity.requestCount)}</dd>
-              </div>
-              <div>
-                <dt>{copy.requestActivity.totalsInput}</dt>
-                <dd>{number(activity.inputTokens)}</dd>
-              </div>
-              <div>
-                <dt>{copy.requestActivity.totalsOutput}</dt>
-                <dd>{number(activity.outputTokens)}</dd>
-              </div>
-              <div>
-                <dt>{copy.requestActivity.totalsCacheRead}</dt>
-                <dd>{number(activity.cacheReadTokens)}</dd>
-              </div>
-              <div>
-                <dt>{copy.requestActivity.totalsCacheWrite}</dt>
-                <dd>{number(activity.cacheWriteTokens)}</dd>
-              </div>
-            </dl>
-          )}
-          {activity && activity.requestCount === 0 && settings?.enabled && (
-            <p className="request-activity__hint">{copy.requestActivity.noData}</p>
+          {settings?.enabled && (
+            <div className="request-activity__status">
+              <span className="request-activity__badge">{copy.requestActivity.sourceBadge}</span>
+              <span>
+                {activity?.cursorState === "ok"
+                  ? copy.requestActivity.cursorOk
+                  : activity?.cursorState === "file"
+                    ? copy.requestActivity.cursorFile
+                    : copy.requestActivity.cursorUninitialized}
+              </span>
+              <span>
+                {copy.requestActivity.lastSync}：
+                {activity?.lastSyncAt
+                  ? new Date(activity.lastSyncAt * 1000).toLocaleString("zh-CN")
+                  : copy.requestActivity.never}
+              </span>
+              <span className="request-activity__hint">{copy.requestActivity.autoSync}</span>
+            </div>
           )}
         </article>
       </div>
+
+      {aggregate && (
+        <article className="request-activity__card request-activity__aggregate">
+          <div className="request-activity__card-head">
+            <h3>{copy.requestActivity.aggregateTitle}</h3>
+            <span className="request-activity__badge">{aggregate.period ?? "30d"}</span>
+          </div>
+          <p>{copy.requestActivity.aggregateNote}</p>
+          <dl className="request-activity__totals">
+            <div>
+              <dt>{copy.requestActivity.calls}</dt>
+              <dd>{optional(aggregate.calls)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.errors}</dt>
+              <dd>{optional(aggregate.errors)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.retried}</dt>
+              <dd>{optional(aggregate.retried)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.canceled}</dt>
+              <dd>{optional(aggregate.canceled)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsInput}</dt>
+              <dd>{optional(aggregate.inputTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsOutput}</dt>
+              <dd>{optional(aggregate.outputTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsCacheRead}</dt>
+              <dd>{optional(aggregate.cacheReadTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsCacheWrite}</dt>
+              <dd>{optional(aggregate.cacheWriteTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.reasoning}</dt>
+              <dd>{optional(aggregate.reasoningTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.avgTtft}</dt>
+              <dd>{avgAggregateTtft}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.cost}</dt>
+              <dd>
+                {aggregate.costEstimate === null ? "—" : aggregate.costEstimate.toFixed(4)}
+              </dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.credits}</dt>
+              <dd>{aggregate.credits === null ? "—" : aggregate.credits.toFixed(2)}</dd>
+            </div>
+          </dl>
+        </article>
+      )}
+
+      <div className="request-activity__filters" role="group" aria-label={copy.requestActivity.filtersTitle}>
+        <label>
+          <span>{copy.requestActivity.range}</span>
+          <select value={days} onChange={(event) => setDays(Number(event.currentTarget.value))}>
+            {RANGES.map((range) => (
+              <option key={range} value={range}>
+                {range === 7
+                  ? copy.requestActivity.range7
+                  : range === 30
+                    ? copy.requestActivity.range30
+                    : copy.requestActivity.range90}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{copy.requestActivity.filterAgent}</span>
+          <select value={agent} onChange={(event) => setAgent(event.currentTarget.value)}>
+            <option value="">{copy.requestActivity.all}</option>
+            {(activity?.facets.agents ?? []).map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{copy.requestActivity.filterProvider}</span>
+          <select value={provider} onChange={(event) => setProvider(event.currentTarget.value)}>
+            <option value="">{copy.requestActivity.all}</option>
+            {(activity?.facets.providers ?? []).map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{copy.requestActivity.filterModel}</span>
+          <select value={model} onChange={(event) => setModel(event.currentTarget.value)}>
+            <option value="">{copy.requestActivity.all}</option>
+            {(activity?.facets.models ?? []).map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {activity && (
+        <article className="request-activity__card">
+          <div className="request-activity__card-head">
+            <h3>{copy.requestActivity.requestListTitle}</h3>
+            <span className="request-activity__hint">
+              {copy.requestActivity.requestListNote(
+                activity.requests.length,
+                activity.requestCount,
+              )}
+            </span>
+          </div>
+          <dl className="request-activity__totals">
+            <div>
+              <dt>{copy.requestActivity.totalsRequests}</dt>
+              <dd>{number(activity.requestCount)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsInput}</dt>
+              <dd>{number(activity.inputTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsOutput}</dt>
+              <dd>{number(activity.outputTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsCacheRead}</dt>
+              <dd>{number(activity.cacheReadTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.totalsCacheWrite}</dt>
+              <dd>{number(activity.cacheWriteTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.reasoning}</dt>
+              <dd>{number(activity.reasoningTokens)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.colLatency}</dt>
+              <dd>{average(activity.latencyMsTotal, activity.latencyCount)}</dd>
+            </div>
+            <div>
+              <dt>{copy.requestActivity.colTtft}</dt>
+              <dd>{average(activity.ttftMsTotal, activity.ttftCount)}</dd>
+            </div>
+          </dl>
+          {activity.requests.length === 0 ? (
+            <p className="request-activity__empty">{copy.requestActivity.requestListEmpty}</p>
+          ) : (
+            <div className="request-activity__table-wrap">
+              <table className="request-activity__table">
+                <thead>
+                  <tr>
+                    <th scope="col">{copy.requestActivity.colTime}</th>
+                    <th scope="col">{copy.requestActivity.colAgent}</th>
+                    <th scope="col">{copy.requestActivity.colProvider}</th>
+                    <th scope="col">{copy.requestActivity.colModel}</th>
+                    <th scope="col">{copy.requestActivity.colInput}</th>
+                    <th scope="col">{copy.requestActivity.colOutput}</th>
+                    <th scope="col">{copy.requestActivity.colCache}</th>
+                    <th scope="col">{copy.requestActivity.colReasoning}</th>
+                    <th scope="col">{copy.requestActivity.colLatency}</th>
+                    <th scope="col">{copy.requestActivity.colTtft}</th>
+                    <th scope="col">{copy.requestActivity.colStatus}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activity.requests.map((row, index) => (
+                    <tr key={`${row.occurredAt}-${row.model ?? "m"}-${index}`}>
+                      <td className="mono">{time(row.occurredAt)}</td>
+                      <td>{row.agent ?? "—"}</td>
+                      <td>{row.provider ?? "—"}</td>
+                      <td title={row.requestedModel ?? undefined}>
+                        {row.model ?? row.servedModel ?? "—"}
+                      </td>
+                      <td className="num">{optional(row.inputTokens)}</td>
+                      <td className="num">{optional(row.outputTokens)}</td>
+                      <td className="num">
+                        {row.cacheReadTokens === null && row.cacheWriteTokens === null
+                          ? "—"
+                          : `${optional(row.cacheReadTokens)} / ${optional(row.cacheWriteTokens)}`}
+                      </td>
+                      <td className="num">{optional(row.reasoningTokens)}</td>
+                      <td className="num">
+                        {row.latencyMs === null ? "—" : `${number(row.latencyMs)} ms`}
+                      </td>
+                      <td className="num">
+                        {row.ttftMs === null ? "—" : `${number(row.ttftMs)} ms`}
+                      </td>
+                      <td>{row.status ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </article>
+      )}
     </section>
   );
 }

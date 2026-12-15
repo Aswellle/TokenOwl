@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { copy } from "../../../styles/copy";
 import { IconRefresh } from "../../../components/icons";
 import { formatCompact } from "../../../lib/format";
@@ -25,6 +25,7 @@ export function LocalUsageSection({
   const [summary, setSummary] = useState<LocalUsageSummary | null>(null);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scanningRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -43,6 +44,28 @@ export function LocalUsageSection({
   useEffect(() => {
     void load();
   }, [load, reloadSignal]);
+
+  // Low-frequency incremental scan while the window is visible. Hidden
+  // windows skip the tick; no watcher dependency and no busy polling.
+  useEffect(() => {
+    if (!sources || sources.enabled.length === 0) return;
+    const tick = async () => {
+      if (document.visibilityState !== "visible" || scanningRef.current) return;
+      scanningRef.current = true;
+      try {
+        await bridge.scanLocalUsage();
+        const next = await bridge.localUsageSummary(30).catch(() => null);
+        if (next) setSummary(next);
+      } catch {
+        // A background scan failure keeps the last good summary; the manual
+        // scan button surfaces errors to the user.
+      } finally {
+        scanningRef.current = false;
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 20_000);
+    return () => window.clearInterval(timer);
+  }, [bridge, sources]);
 
   const toggle = async (sourceId: string, enabled: boolean) => {
     try {

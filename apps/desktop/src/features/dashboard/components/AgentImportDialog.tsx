@@ -100,6 +100,7 @@ export function AgentImportDialog({
   };
 
   const handleCommit = () => {
+    if (submitting) return;
     const selections = candidates
       .filter((candidate) => selected.has(candidate.candidateId))
       .map((candidate) => ({ candidateId: candidate.candidateId, label: candidate.label }));
@@ -139,6 +140,24 @@ export function AgentImportDialog({
             event.preventDefault();
             event.stopPropagation();
             onClose();
+            return;
+          }
+          if (event.key === "Tab") {
+            const focusable = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+              ),
+            );
+            if (focusable.length === 0) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
           }
         }}
       >

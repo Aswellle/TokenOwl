@@ -239,7 +239,11 @@ fn fit_dashboard_into_work_area(window: &tauri::WebviewWindow) -> bool {
         f64::from(area_size_px.1) / scale,
     );
     // The config's logical window rect and its minimums.
-    let fitted = fit_into_work_area((760.0, 720.0), (560.0, 480.0), area_size_logical);
+    let fitted = fit_into_work_area(
+        DASHBOARD_DEFAULT_SIZE,
+        DASHBOARD_MIN_SIZE,
+        area_size_logical,
+    );
     let fitted_px = (
         (fitted.0 * scale).round() as i32,
         (fitted.1 * scale).round() as i32,
@@ -252,6 +256,200 @@ fn fit_dashboard_into_work_area(window: &tauri::WebviewWindow) -> bool {
     let _ = window.set_size(tauri::LogicalSize::new(fitted.0, fitted.1));
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     true
+}
+
+/// The dashboard's logical default and minimum window sizes.
+///
+/// These are the single source of truth for the window geometry: the config
+/// file declares the same numbers (a window is created before this code runs),
+/// and the double-click handler below restores exactly this default. The
+/// minimum is not cosmetic — below roughly 560×480 the request cards, the
+/// settings rows and the heatmap lose the room their layout needs.
+const DASHBOARD_DEFAULT_SIZE: (f64, f64) = (760.0, 720.0);
+const DASHBOARD_MIN_SIZE: (f64, f64) = (560.0, 480.0);
+
+/// The physical size the dashboard was last restored to.
+///
+/// The double-click cycle compares against this rather than recomputing the
+/// default from monitor metrics: the OS reports a window's inner size in
+/// physical pixels while the webview lays out at its own scale, and a DPI
+/// conversion on the way back drifts by a few pixels on a scaled display.
+/// Remembering the exact rect we applied makes "is this the default size?" an
+/// identity check instead of arithmetic.
+#[derive(Debug, Default)]
+struct DashboardGeometry {
+    default_physical: Option<(u32, u32)>,
+}
+
+impl DashboardGeometry {
+    /// Records the rect the window was just restored to.
+    fn remember(&mut self, window: &tauri::WebviewWindow) {
+        if let Ok(size) = window.inner_size() {
+            self.default_physical = Some((size.width, size.height));
+        }
+    }
+
+    /// Whether `size` is the rect the last restore produced. Falls back to the
+    /// configured default when no restore has happened yet (a fresh launch).
+    fn is_default(&self, window: &tauri::WebviewWindow, size: (u32, u32)) -> bool {
+        let expected = self.default_physical.unwrap_or_else(|| {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let scale = if scale > 0.0 { scale } else { 1.0 };
+            let default = default_dashboard_size(window);
+            (
+                logical_to_physical(default.0, scale),
+                logical_to_physical(default.1, scale),
+            )
+        });
+        same_size(expected, size)
+    }
+}
+
+/// A logical length in physical pixels, saturating instead of wrapping for a
+/// nonsensical scale factor.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped first
+fn logical_to_physical(logical: f64, scale: f64) -> u32 {
+    let physical = (logical * scale).round();
+    if physical.is_finite() && physical > 0.0 {
+        physical.min(f64::from(u32::MAX)) as u32
+    } else {
+        0
+    }
+}
+
+/// Whether two physical sizes are the same window rect, allowing for the
+/// window manager's rounding. Pure so the cycle's policy is unit-testable
+/// without a live window.
+fn same_size(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2
+}
+
+/// The size a double click restores on this monitor: the configured default,
+/// shrunk to the work area when the screen cannot hold it.
+fn default_dashboard_size(window: &tauri::WebviewWindow) -> (f64, f64) {
+    let Some(monitor) = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    else {
+        return DASHBOARD_DEFAULT_SIZE;
+    };
+    let scale = monitor.scale_factor();
+    if scale <= 0.0 {
+        return DASHBOARD_DEFAULT_SIZE;
+    }
+    let area = monitor.work_area();
+    let area_logical = (
+        f64::from(area.size.width) / scale,
+        f64::from(area.size.height) / scale,
+    );
+    fit_into_work_area(DASHBOARD_DEFAULT_SIZE, DASHBOARD_MIN_SIZE, area_logical)
+}
+
+/// Applies the minimum size to the live window.
+///
+/// `tauri.conf.json` declares it, but a frameless transparent window can be
+/// created before tao installs the size constraint, and the OS then lets the
+/// user drag the frame down until the layout has no room left. Re-applying the
+/// minimum at setup makes the clamp real.
+///
+/// The minimum never exceeds the monitor's work area: a short screen (a small
+/// laptop at 150% scaling leaves well under 480 logical pixels) would
+/// otherwise declare a minimum the window cannot satisfy, and the OS would
+/// fight every resize.
+fn apply_dashboard_size_limits(window: &tauri::WebviewWindow) {
+    let mut min = DASHBOARD_MIN_SIZE;
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor();
+        if scale > 0.0 {
+            let area = monitor.work_area();
+            let area_logical = (
+                f64::from(area.size.width) / scale,
+                f64::from(area.size.height) / scale,
+            );
+            if area_logical.0 > 0.0 {
+                min.0 = min.0.min(area_logical.0);
+            }
+            if area_logical.1 > 0.0 {
+                min.1 = min.1.min(area_logical.1);
+            }
+        }
+    }
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(min.0, min.1)));
+}
+
+/// Restores the dashboard to its default size, centered in the work area.
+fn reset_dashboard_size(window: &tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    apply_dashboard_size_limits(window);
+    if !fit_dashboard_into_work_area(window) {
+        // No monitor resolved yet: fall back to the plain default size so the
+        // click still does something visible.
+        let _ = window.set_size(tauri::LogicalSize::new(
+            DASHBOARD_DEFAULT_SIZE.0,
+            DASHBOARD_DEFAULT_SIZE.1,
+        ));
+    }
+}
+
+/// Handles a double click on the titlebar's non-interactive area.
+///
+/// The webview no longer uses `data-tauri-drag-region` for the header: that
+/// built-in handler only toggles maximize, so a window the user had resized
+/// to an arbitrary size bounced between maximized and that arbitrary size and
+/// never came back to the shipped default. This command owns the whole cycle.
+#[tauri::command]
+fn titlebar_double_click(
+    app: AppHandle,
+    geometry: State<'_, Arc<Mutex<DashboardGeometry>>>,
+) -> Result<(), String> {
+    let dashboard = app
+        .get_webview_window("main")
+        .ok_or_else(|| "dashboard window unavailable".to_string())?;
+
+    // A maximized window always restores, so the user can never get stuck.
+    if dashboard.is_maximized().unwrap_or(false) {
+        reset_dashboard_size(&dashboard);
+        if let Ok(mut geometry) = geometry.lock() {
+            geometry.remember(&dashboard);
+        }
+        return dashboard.set_focus().map_err(|error| error.to_string());
+    }
+
+    let size = dashboard.inner_size().map_err(|error| error.to_string())?;
+    let at_default = geometry
+        .lock()
+        .is_ok_and(|geometry| geometry.is_default(&dashboard, (size.width, size.height)));
+
+    if at_default {
+        dashboard.maximize().map_err(|error| error.to_string())
+    } else {
+        reset_dashboard_size(&dashboard);
+        if let Ok(mut geometry) = geometry.lock() {
+            geometry.remember(&dashboard);
+        }
+        dashboard.set_focus().map_err(|error| error.to_string())
+    }
+}
+
+/// Restores the default size on demand (used by the titlebar's close-light
+/// neighbours and available to the UI without a double click).
+#[tauri::command]
+fn reset_dashboard_window(
+    app: AppHandle,
+    geometry: State<'_, Arc<Mutex<DashboardGeometry>>>,
+) -> Result<(), String> {
+    let dashboard = app
+        .get_webview_window("main")
+        .ok_or_else(|| "dashboard window unavailable".to_string())?;
+    reset_dashboard_size(&dashboard);
+    if let Ok(mut geometry) = geometry.lock() {
+        geometry.remember(&dashboard);
+    }
+    dashboard.set_focus().map_err(|error| error.to_string())
 }
 
 /// Retries the work-area fit until the compositor reports a monitor.
@@ -1254,6 +1452,7 @@ pub fn run() {
             runtime.run_startup_cleanup();
             app.manage(Arc::new(runtime));
             app.manage(Arc::new(Mutex::new(RuntimeState::default())));
+            app.manage(Arc::new(Mutex::new(DashboardGeometry::default())));
             // tao registers only a 16px ICON_SMALL from the embedded resource
             // and never an ICON_BIG, so the taskbar (and Alt-Tab) upscale the
             // 16px bitmap and render the app icon blurry on any scaled display.
@@ -1274,6 +1473,9 @@ pub fn run() {
                             BUBBLE_LOGICAL_SIZE,
                         ));
                     } else {
+                        // Re-assert the minimum on the live window: the config
+                        // value can be lost before the OS clamp is installed.
+                        apply_dashboard_size_limits(&window);
                         // The dashboard must be born inside the work area so
                         // its bottom dock is visible at the default size —
                         // the OS's own placement ignores the taskbar/Dock.
@@ -1299,6 +1501,8 @@ pub fn run() {
             show_bubble,
             stabilize_bubble_window,
             persist_bubble_position,
+            titlebar_double_click,
+            reset_dashboard_window,
             commands::accounts_list,
             commands::accounts_create,
             commands::account_target_is_lan,
@@ -1393,6 +1597,26 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)] // the values are whole pixels
+    fn the_declared_window_geometry_matches_the_config_file() {
+        // The window is created from tauri.conf.json before any Rust runs, so
+        // a drift between the config and these constants would silently give
+        // the double-click reset a different size than the app starts with.
+        let config = include_str!("../../tauri.conf.json");
+        for expected in [
+            format!("\"width\": {}", DASHBOARD_DEFAULT_SIZE.0 as i64),
+            format!("\"height\": {}", DASHBOARD_DEFAULT_SIZE.1 as i64),
+            format!("\"minWidth\": {}", DASHBOARD_MIN_SIZE.0 as i64),
+            format!("\"minHeight\": {}", DASHBOARD_MIN_SIZE.1 as i64),
+        ] {
+            assert!(
+                config.contains(&expected),
+                "tauri.conf.json is missing {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn fit_into_work_area_shrinks_and_respects_minimums() {
         // The default fits untouched.
         assert_eq!(
@@ -1416,6 +1640,20 @@ mod tests {
             fit_into_work_area((760.0, 720.0), (560.0, 480.0), (0.0, 0.0)),
             (760.0, 720.0)
         );
+    }
+
+    #[test]
+    fn the_double_click_cycle_only_maximizes_from_the_remembered_default() {
+        // A hand-resized window is never mistaken for the default, so the
+        // first double click always restores instead of maximizing.
+        let default = (1140u32, 1008u32);
+        assert!(!same_size(default, (1470, 840)));
+        assert!(!same_size(default, (1280, 672)));
+        assert!(same_size(default, default));
+        // The window manager may round by a pixel or two; that must still
+        // count as the default or the second click would restore forever.
+        assert!(same_size(default, (default.0 + 2, default.1 - 2)));
+        assert!(!same_size(default, (default.0 + 3, default.1)));
     }
 
     #[test]

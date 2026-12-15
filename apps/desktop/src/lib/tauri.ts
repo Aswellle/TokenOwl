@@ -183,6 +183,16 @@ export const shell = {
   openDashboard: () => invoke<void>("open_dashboard"),
   hideDashboard: () => invoke<void>("hide_dashboard"),
   minimizeDashboard: () => invoke<void>("minimize_dashboard"),
+  /** Starts an OS window drag from the titlebar's non-interactive area. */
+  startDashboardDrag: () => getCurrentWindow().startDragging(),
+  /** Restores the default size on demand. */
+  resetDashboardSize: () => invoke<void>("reset_dashboard_window"),
+  /**
+   * A double click on a non-interactive area: any non-default size restores
+   * the shipped default, and a window already at the default maximizes. Rust
+   * owns the decision so the cycle cannot drift from the configured geometry.
+   */
+  titlebarDoubleClick: () => invoke<void>("titlebar_double_click"),
   showBubble: () => invoke<void>("show_bubble"),
   /**
    * Re-applies the bubble window's tool-window style and 56×56 size after the

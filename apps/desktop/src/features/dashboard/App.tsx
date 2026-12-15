@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { AnimatePresence, motion, useMotionValueEvent, useReducedMotion, useSpring } from "motion/react";
 import "../../styles/App.css";
 import { copy } from "../../styles/copy";
@@ -87,6 +88,41 @@ function AnimatedNumber({ value, format }: { value: number; format?: (value: num
 }
 
 
+
+/**
+ * Window drag + double-click behavior for the app's non-interactive chrome.
+ *
+ * Tauri's `data-tauri-drag-region` is deliberately not used: its built-in
+ * handler only toggles maximize, so a window the user had resized by hand
+ * bounced between maximized and that arbitrary size and never came back to
+ * the shipped default. Here the press drags and the double click asks Rust for
+ * the whole cycle (default size, then maximize, then default again), which
+ * keeps the restored geometry in one place instead of duplicating the
+ * configured numbers in the webview.
+ *
+ * Controls inside these strips keep their own behavior: a press that lands on
+ * a button, link or field is left alone.
+ */
+function isChromeTarget(event: ReactMouseEvent<HTMLElement>) {
+  return (event.target as HTMLElement).closest("button, a, input, select, textarea, label");
+}
+
+const chromeWindowHandlers = {
+  onMouseDown: (event: ReactMouseEvent<HTMLElement>) => {
+    // Left button, a single click, and never from an interactive control.
+    if (event.button !== 0 || event.detail > 1) return;
+    if (isChromeTarget(event) || !isTauri()) return;
+    event.preventDefault();
+    // `Promise.resolve` keeps a mocked bridge that returns `undefined` (the
+    // component tests) from throwing on `.catch`.
+    void Promise.resolve(shell.startDashboardDrag()).catch(() => null);
+  },
+  onDoubleClick: (event: ReactMouseEvent<HTMLElement>) => {
+    if (isChromeTarget(event) || !isTauri()) return;
+    event.preventDefault();
+    void Promise.resolve(shell.titlebarDoubleClick()).catch(() => null);
+  },
+};
 
 function TrafficLights() {
   // The close light returns to the bubble — same collapse-to-bubble handoff
@@ -399,7 +435,7 @@ export function App({ bridge = tauriBridge }: AppProps = {}) {
 
   return (
     <div className={`window${dockCollapsed ? " window--dock-collapsed" : ""}`}>
-      <header className="titlebar" data-tauri-drag-region>
+      <header className="titlebar" {...chromeWindowHandlers}>
         <TrafficLights />
         <div className="titlebar__brand">
           <span className="titlebar__owl" aria-hidden="true">
@@ -410,7 +446,7 @@ export function App({ bridge = tauriBridge }: AppProps = {}) {
             {view === "provider" && selected ? selected.label : copy.views[view]}
           </h1>
         </div>
-        <div className="titlebar__spacer" data-tauri-drag-region />
+        <div className="titlebar__spacer" />
         <div className="titlebar__actions">
           <StatusChip status={overallStatus} />
           <button
@@ -433,7 +469,7 @@ export function App({ bridge = tauriBridge }: AppProps = {}) {
       </header>
 
       {accounts.length > 0 && (
-        <nav className="rail" aria-label={copy.a11y.providerRail}>
+        <nav className="rail" aria-label={copy.a11y.providerRail} {...chromeWindowHandlers}>
           <div className="rail__track">
             {railAccounts.map((account) => (
               <button

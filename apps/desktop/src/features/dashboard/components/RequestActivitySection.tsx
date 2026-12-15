@@ -553,27 +553,35 @@ export function RequestActivitySection({
                 <tbody>
                   {activity.requests.map((row, index) => (
                     <tr key={`${row.occurredAt}-${row.model ?? "m"}-${index}`}>
-                      <td className="mono">{time(row.occurredAt)}</td>
-                      <td>{row.agent ?? "—"}</td>
-                      <td>{row.provider ?? "—"}</td>
-                      <td title={row.requestedModel ?? undefined}>
+                      <td className="mono" data-label={copy.requestActivity.colTime}>
+                        {time(row.occurredAt)}
+                      </td>
+                      <td data-label={copy.requestActivity.colAgent}>{row.agent ?? "—"}</td>
+                      <td data-label={copy.requestActivity.colProvider}>{row.provider ?? "—"}</td>
+                      <td data-label={copy.requestActivity.colModel} title={row.requestedModel ?? undefined}>
                         {row.model ?? row.servedModel ?? "—"}
                       </td>
-                      <td className="num">{optional(row.inputTokens)}</td>
-                      <td className="num">{optional(row.outputTokens)}</td>
-                      <td className="num">
+                      <td className="num" data-label={copy.requestActivity.colInput}>
+                        {optional(row.inputTokens)}
+                      </td>
+                      <td className="num" data-label={copy.requestActivity.colOutput}>
+                        {optional(row.outputTokens)}
+                      </td>
+                      <td className="num" data-label={copy.requestActivity.colCache}>
                         {row.cacheReadTokens === null && row.cacheWriteTokens === null
                           ? "—"
                           : `${optional(row.cacheReadTokens)} / ${optional(row.cacheWriteTokens)}`}
                       </td>
-                      <td className="num">{optional(row.reasoningTokens)}</td>
-                      <td className="num">
+                      <td className="num" data-label={copy.requestActivity.colReasoning}>
+                        {optional(row.reasoningTokens)}
+                      </td>
+                      <td className="num" data-label={copy.requestActivity.colLatency}>
                         {row.latencyMs === null ? "—" : `${number(row.latencyMs)} ms`}
                       </td>
-                      <td className="num">
+                      <td className="num" data-label={copy.requestActivity.colTtft}>
                         {row.ttftMs === null ? "—" : `${number(row.ttftMs)} ms`}
                       </td>
-                      <td>{row.status ?? "—"}</td>
+                      <td data-label={copy.requestActivity.colStatus}>{row.status ?? "—"}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -602,9 +602,11 @@ export const copy = {
     magpieIntro:
       "可选连接本机 Magpie Gateway 的请求账本。仅允许字面回环地址（如 127.0.0.1 或 ::1），不扫描端口、不连接局域网或公网、不跟随重定向。未安装或未运行 Magpie 不影响其他功能。",
     enable: "启用 Magpie 账本同步",
-    addressLabel: "Magpie 地址",
-    addressPlaceholder: "http://127.0.0.1:8787",
-    addressHelp: "必须是本机回环地址；不接受 localhost、局域网或公网地址。",
+    addressLabel: "Magpie HTTP 地址（可选）",
+    addressPlaceholder: "http://127.0.0.1:9910",
+    addressHelp: "检测到本地账本时无需填写；否则必须是本机回环地址，不接受 localhost、局域网或公网地址。",
+    ledgerDetected:
+      "已检测到本机 Magpie 请求账本，将优先读取本地文件，无需填写 HTTP 地址。",
     save: "保存设置",
     saving: "正在保存…",
     sync: "立即同步",

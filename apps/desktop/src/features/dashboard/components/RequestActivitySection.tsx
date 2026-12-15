@@ -101,6 +101,9 @@ export function RequestActivitySection({
             />
             <span>{copy.requestActivity.enable}</span>
           </label>
+          {settings?.ledgerDetected && (
+            <p className="request-activity__hint">{copy.requestActivity.ledgerDetected}</p>
+          )}
           <label className="request-activity__field">
             <span>{copy.requestActivity.addressLabel}</span>
             <input

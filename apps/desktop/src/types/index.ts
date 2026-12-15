@@ -550,6 +550,8 @@ export interface DashboardBridge {
   getMagpieSettings(): Promise<MagpieSettings>;
   setMagpieSettings(enabled: boolean, baseUrl: string | null): Promise<MagpieSettings>;
   syncMagpie(): Promise<MagpieSyncResult>;
+  /** Deletes the stored gateway ledger and its cursor; returns rows removed. */
+  clearMagpie(): Promise<number>;
   magpieActivity(days?: number): Promise<MagpieActivity>;
   deleteAccount(accountId: string): Promise<void>;
   /** Replaces an account's API key in place (history preserved) and returns

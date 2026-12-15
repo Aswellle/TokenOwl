@@ -380,6 +380,9 @@ export function createMockBridge(): DashboardBridge {
     async syncMagpie() {
       return { applied: 0, pages: 0, mode: "ledger" as const, cursor: null };
     },
+    async clearMagpie() {
+      return 0;
+    },
     async magpieActivity(_days?: number): Promise<MagpieActivity> {
       const now = Math.floor(Date.now() / 1000);
       return {

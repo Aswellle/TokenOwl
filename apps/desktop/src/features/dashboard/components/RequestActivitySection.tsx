@@ -20,6 +20,8 @@ export function RequestActivitySection({
   const [enabled, setEnabled] = useState(false);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -70,6 +72,22 @@ export function RequestActivitySection({
       setError(`${copy.requestActivity.syncFailed} ${bridgeErrorText(cause)}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const clear = async () => {
+    setClearing(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const removed = await bridge.clearMagpie();
+      setActivity(await bridge.magpieActivity(30));
+      setConfirmClear(false);
+      setNotice(copy.requestActivity.cleared(removed));
+    } catch (cause) {
+      setError(`${copy.requestActivity.clearFailed} ${bridgeErrorText(cause)}`);
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -133,7 +151,47 @@ export function RequestActivitySection({
             >
               {busy ? copy.requestActivity.syncing : copy.requestActivity.sync}
             </button>
+            <button
+              className="btn btn--quiet"
+              type="button"
+              disabled={
+                busy ||
+                clearing ||
+                !activity ||
+                (activity.requestCount === 0 && !activity.cursor)
+              }
+              onClick={() => setConfirmClear(true)}
+            >
+              {copy.requestActivity.clearButton}
+            </button>
           </div>
+          {confirmClear && (
+            <div
+              className="request-activity__confirm"
+              role="alertdialog"
+              aria-label={copy.requestActivity.clearTitle}
+            >
+              <p>{copy.requestActivity.clearBody}</p>
+              <div className="request-activity__confirm-actions">
+                <button
+                  className="btn btn--quiet"
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  {copy.actions.cancel}
+                </button>
+                <button
+                  className="btn btn--danger"
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => void clear()}
+                >
+                  {clearing ? copy.requestActivity.clearing : copy.requestActivity.clearConfirm}
+                </button>
+              </div>
+            </div>
+          )}
           {!settings?.enabled && (
             <p className="request-activity__hint">{copy.requestActivity.disabledHint}</p>
           )}

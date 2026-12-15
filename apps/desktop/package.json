@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "e2e:native": "playwright test --config playwright.native.config.ts",
-    "build:native": "tauri build --debug --no-bundle --config src-tauri/tauri.native.conf.json"
+    "build:native": "tauri build --debug --no-bundle --config src-tauri/tauri.native.conf.json && node scripts/stage-native.mjs",
+    "run:native": "node scripts/run-native.mjs"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",

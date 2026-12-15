@@ -29,6 +29,7 @@ function makeBridge(overrides: Partial<DashboardBridge> = {}): DashboardBridge {
       baseUrl,
     })),
     syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "ledger" as const, cursor: null })),
+    clearMagpie: vi.fn(async () => 0),
     magpieActivity: vi.fn(async () => activity()),
     ...overrides,
   } as unknown as DashboardBridge;
@@ -55,6 +56,29 @@ describe("RequestActivitySection", () => {
     expect(await screen.findByText("Magpie 设置已保存。")).toBeInTheDocument();
   });
 
+  it("clears the stored ledger only after confirmation", async () => {
+    const bridge = makeBridge({
+      getMagpieSettings: vi.fn(async () => ({
+        enabled: true,
+        baseUrl: null,
+        ledgerDetected: true,
+      })),
+      magpieActivity: vi
+        .fn()
+        .mockResolvedValueOnce(activity({ requestCount: 3, cursor: "c1" }))
+        .mockResolvedValue(activity()),
+      clearMagpie: vi.fn(async () => 3),
+    });
+    render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "清除账本数据" }));
+    expect(bridge.clearMagpie).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认清除" }));
+
+    await waitFor(() => expect(bridge.clearMagpie).toHaveBeenCalledOnce());
+    expect(await screen.findByText("已清除 3 条 Magpie 请求记录。")).toBeInTheDocument();
+  });
+
   it("shows gateway request totals separately after a sync", async () => {
     const bridge = makeBridge({
       getMagpieSettings: vi.fn(async () => ({
@@ -75,6 +99,7 @@ describe("RequestActivitySection", () => {
           }),
         ),
       syncMagpie: vi.fn(async () => ({ applied: 2, pages: 1, mode: "ledger" as const, cursor: "c1" })),
+      clearMagpie: vi.fn(async () => 0),
     });
     render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
 

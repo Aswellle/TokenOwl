@@ -136,6 +136,7 @@ function makeBridge(summary: HistorySummaryViewModel): DashboardBridge {
     getMagpieSettings: vi.fn(async () => ({ enabled: false, baseUrl: null, ledgerDetected: false })),
     setMagpieSettings: vi.fn(async (enabled: boolean, baseUrl: string | null) => ({ enabled, baseUrl, ledgerDetected: false })),
     syncMagpie: vi.fn(async () => ({ applied: 0, pages: 0, mode: "ledger" as const, cursor: null })),
+    clearMagpie: vi.fn(async () => 0),
     magpieActivity: vi.fn(async () => ({ from: 0, to: 0, requestCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costEstimate: null, currency: null, lastEventAt: null, cursor: null, days: [] })),
     getProxyRouting: async () => ({ domestic: "direct", international: "system" } as const),
     setProxyRouting: async (routing) => routing,

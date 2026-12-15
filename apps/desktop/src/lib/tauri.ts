@@ -84,6 +84,7 @@ export const tauriBridge: DashboardBridge = {  listAccounts: () => invoke<Accoun
   setMagpieSettings: (enabled: boolean, baseUrl: string | null) =>
     invoke<MagpieSettings>("magpie_settings_set", { enabled, baseUrl }),
   syncMagpie: () => invoke<MagpieSyncResult>("magpie_sync"),
+  clearMagpie: () => invoke<number>("magpie_clear"),
   magpieActivity: (days?: number) =>
     invoke<MagpieActivity>("magpie_activity", days ? { days } : undefined),
   deleteAccount: (accountId: string) => invoke<void>("accounts_delete", { accountId }),

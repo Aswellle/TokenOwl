@@ -623,6 +623,14 @@ export const copy = {
     totalsCacheWrite: "缓存写入",
     currencyUnknown: "币种未知",
     noData: "还没有网关请求记录。启用并同步后，这里只显示 Magpie 实际返回的数据。",
+    clearButton: "清除账本数据",
+    clearTitle: "清除 Magpie 账本数据？",
+    clearBody:
+      "会删除 TokenOwl 中保存的 Magpie 请求记录与同步游标；不会修改 Magpie 自己的日志文件。启用状态下下次同步会从头重新读取。",
+    clearConfirm: "确认清除",
+    clearing: "正在清除…",
+    cleared: (count: number) => `已清除 ${count} 条 Magpie 请求记录。`,
+    clearFailed: "清除失败，已保留现有数据。",
   },
 
   history: {

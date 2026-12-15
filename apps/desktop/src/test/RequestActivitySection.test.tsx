@@ -156,8 +156,8 @@ describe("RequestActivitySection", () => {
 
     expect(await screen.findByText("Magpie 官方聚合（/v1/magpie/usage）")).toBeInTheDocument();
     expect(screen.getAllByText("deepseek-v4.1-flash").length).toBeGreaterThan(0);
-    expect(screen.getByText("7,873 ms")).toBeInTheDocument();
-    expect(screen.getByText("100 ms")).toBeInTheDocument();
+    expect(screen.getByText("7,873")).toBeInTheDocument();
+    expect(screen.getAllByText("100").length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "codex" } });
     await waitFor(() =>
@@ -167,6 +167,54 @@ describe("RequestActivitySection", () => {
         model: null,
       }),
     );
+  });
+
+  it("labels every request field with its unit and flags failed statuses", async () => {
+    const bridge = makeBridge({
+      getMagpieSettings: vi.fn(async () => ({
+        enabled: true,
+        baseUrl: "http://127.0.0.1:9910",
+        ledgerDetected: true,
+      })),
+      magpieActivity: vi.fn(async () =>
+        activity({
+          requestCount: 1,
+          cursorState: "ok",
+          requests: [
+            {
+              occurredAt: "2026-12-15T17:41:59+08:00",
+              agent: "claude",
+              provider: "qoder-cn",
+              model: "dfmodel",
+              requestedModel: null,
+              servedModel: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: null,
+              costEstimate: null,
+              currency: null,
+              latencyMs: 269_024,
+              ttftMs: null,
+              firstTextMs: null,
+              status: "499",
+              retryCount: null,
+              provenance: null,
+            },
+          ],
+        }),
+      ),
+    });
+    render(<RequestActivitySection bridge={bridge} reloadSignal={0} />);
+
+    expect(await screen.findByText("时延 (ms)")).toBeInTheDocument();
+    expect(screen.getAllByText("TTFT (ms)").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("输入 Token").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("推理 Token").length).toBeGreaterThan(0);
+    expect(screen.getByText("缓存 Token（读/写）")).toBeInTheDocument();
+    const chip = screen.getByText("499");
+    expect(chip.className).toContain("request-activity__state--error");
   });
 
   it("offers explicit backfill and cursor reset after a feed reset", async () => {

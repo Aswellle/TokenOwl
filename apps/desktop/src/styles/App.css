@@ -613,6 +613,10 @@ button:disabled {
 /* ---------- content & scroll ---------- */
 
 .content {
+  /* The sticky request-table header offsets itself by this value so it pins
+     to the scrollport edge instead of leaving a strip of rows visible above
+     it inside the padding. */
+  --content-pad-top: 16px;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden auto;
@@ -621,7 +625,7 @@ button:disabled {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   /* Bottom padding clears the dock tab, which rides the strip's top edge. */
-  padding: 16px 20px 34px;
+  padding: var(--content-pad-top) 20px 34px;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline-strong) transparent;
 }
@@ -1784,7 +1788,8 @@ button:disabled {
   }
 
   .content {
-    padding: 12px 14px 16px;
+    --content-pad-top: 12px;
+    padding: var(--content-pad-top) 14px 16px;
   }
 
   .stats {
@@ -4248,14 +4253,21 @@ button:disabled {
 }
 
 .request-activity__status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding-block-start: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  align-items: baseline;
+  gap: 4px 14px;
+  padding-block-start: 10px;
   border-block-start: 1px solid var(--hairline);
   color: var(--ink-2);
   font-size: var(--step--1, 11px);
+  line-height: 1.6;
+}
+
+/* The sync cadence is a note, not a value: it reads across the whole row. */
+.request-activity__status .request-activity__hint {
+  grid-column: 1 / -1;
+  color: var(--ink-3, var(--ink-2));
 }
 
 .request-activity__aggregate {
@@ -4295,113 +4307,184 @@ button:disabled {
   font-size: var(--step-1);
 }
 
+/* The table is a real <table> at every width; only its presentation changes.
+   Cards are the default because the shipped 760px window cannot show eleven
+   columns; the tabular layout with a pinned header appears once the window is
+   wide enough. */
 .request-activity__table-wrap {
   max-inline-size: 100%;
   min-inline-size: 0;
-  overflow-x: auto;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
 }
 
 .request-activity__table {
+  display: block;
   inline-size: 100%;
-  min-inline-size: 980px;
+  min-inline-size: 0;
   border-collapse: collapse;
   font-size: var(--step--1, 11px);
 }
 
-.request-activity__table th,
-.request-activity__table td {
-  padding: 7px 10px;
-  border-block-end: 1px solid var(--hairline);
-  text-align: start;
+/* Card mode: hide the header row visually but keep it in the accessibility
+   tree so each cell still belongs to its column header. */
+.request-activity__table thead {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
-.request-activity__table th {
-  position: sticky;
-  inset-block-start: 0;
-  background: var(--canvas-solid);
+.request-activity__table tbody {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+
+.request-activity__table tr {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  padding: 4px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.request-activity__table td {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border: 0;
+  /* One hairline per label/value pair keeps the two columns readable without
+     turning the card into a grid of boxes. */
+  border-block-end: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.request-activity__table td::before {
+  content: attr(data-label);
+  flex: none;
   color: var(--ink-2);
+  font-size: var(--step--1, 11px);
   font-weight: 600;
 }
 
-.request-activity__table tbody tr:last-child td {
+.request-activity__table td.num {
+  text-align: start;
+}
+
+/* Time spans the row and carries the strongest divider; the model name gets
+   its own line because it is the longest value. */
+.request-activity__table td:first-child,
+.request-activity__table td:nth-child(4) {
+  grid-column: 1 / -1;
+}
+
+.request-activity__table td:first-child {
+  border-block-end-color: var(--hairline);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* The last pair closes the card; its divider would sit right on the border. */
+.request-activity__table td:nth-last-child(-n + 2) {
   border-block-end: 0;
 }
 
-.request-activity__table .num {
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
+@media (min-width: 1180px) {
+  .request-activity__table-wrap {
+    /* No horizontal scroll container: the table must stay inside the page's
+       single scrolling ancestor (`.content`) so `position: sticky` on the
+       header row can pin to the top of the viewport. */
+    overflow: visible;
+    border: 0;
+  }
 
-.request-activity__table .mono {
-  font-family: var(--font-mono);
-}
-
-.request-activity__empty {
-  margin: 0;
-  padding: 16px 4px 4px;
-  color: var(--ink-2);
-  font-size: var(--step-1);
-}
-
-
-/* At the default desktop window (~760px) the eleven-column table cannot fit
-   without clipping. Switch each row to a labelled card so every field stays
-   visible; wide windows keep the tabular layout. */
-@media (max-width: 1040px) {
   .request-activity__table {
-    display: block;
-    min-inline-size: 0;
+    display: table;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    border-collapse: separate;
+    border-spacing: 0;
   }
 
   .request-activity__table thead {
-    display: none;
+    position: static;
+    display: table-header-group;
+    inline-size: auto;
+    block-size: auto;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
   }
 
   .request-activity__table tbody {
-    display: grid;
-    gap: 8px;
-    padding: 8px;
+    display: table-row-group;
+    padding: 0;
   }
 
   .request-activity__table tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 14px;
-    padding: 10px 12px;
-    border: 1px solid var(--hairline);
-    border-radius: 10px;
-    background: var(--surface);
+    display: table-row;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
+  .request-activity__table th,
   .request-activity__table td {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 2px 0;
+    display: table-cell;
+    padding: 7px 10px;
     border: 0;
+    border-block-end: 1px solid var(--hairline);
     text-align: start;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
   }
 
   .request-activity__table td::before {
-    content: attr(data-label);
-    flex: none;
+    content: none;
+  }
+
+  .request-activity__table td:first-child {
+    color: inherit;
+    font-weight: inherit;
+  }
+
+  .request-activity__table th {
+    position: sticky;
+    /* Negative so the row pins at the scrollport edge; `0` would leave the
+       padding strip above it showing rows that already scrolled past. */
+    inset-block-start: calc(-1 * var(--content-pad-top, 0px));
+    z-index: 2;
+    /* Opaque so rows scrolling underneath never show through. */
+    background: var(--canvas-solid);
+    border-block-end: 1px solid var(--hairline-strong);
+    box-shadow: 0 6px 10px -8px color-mix(in srgb, #000 45%, transparent);
     color: var(--ink-2);
     font-weight: 600;
   }
 
-  .request-activity__table td.num {
-    text-align: start;
+  .request-activity__table th:first-child {
+    border-start-start-radius: var(--radius-card);
   }
 
-  .request-activity__table td:first-child,
-  .request-activity__table td:nth-child(4) {
-    grid-column: 1 / -1;
+  .request-activity__table th:last-child {
+    border-start-end-radius: var(--radius-card);
+  }
+
+  .request-activity__table td.num,
+  .request-activity__table th.num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .request-activity__table tbody tr:last-child td {
+    border-block-end: 0;
   }
 }
 
@@ -4409,4 +4492,27 @@ button:disabled {
   .request-activity__table tr {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* Single column: only the true last cell closes the card. */
+  .request-activity__table td:nth-last-child(2) {
+    border-block-end: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
+  }
+}
+
+/* Status is the one value a reader scans for failures, so it gets a chip in
+   both layouts. */
+.request-activity__state {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok, #177245) 12%, transparent);
+  color: var(--ok, #177245);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.request-activity__state--error {
+  background: color-mix(in srgb, var(--danger, #b42318) 12%, transparent);
+  color: var(--danger, #b42318);
 }

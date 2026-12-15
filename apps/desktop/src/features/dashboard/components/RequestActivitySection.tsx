@@ -8,6 +8,22 @@ import type {
 } from "../../../types";
 
 const RANGES = [7, 30, 90] as const;
+
+/** HTTP status as a chip: 2xx/3xx read as success, everything else as an
+ * error. An unknown status stays plain text. */
+function StatusChip({ status }: { status: string | null }) {
+  if (!status) return <>—</>;
+  const numeric = Number(status);
+  if (!Number.isFinite(numeric)) return <>{status}</>;
+  const error = numeric >= 400;
+  return (
+    <span
+      className={`request-activity__state${error ? " request-activity__state--error" : ""}`}
+    >
+      {status}
+    </span>
+  );
+}
 const AUTO_SYNC_MS = 20_000;
 
 /**
@@ -210,7 +226,7 @@ export function RequestActivitySection({
   const optional = (value: number | null | undefined) =>
     value === null || value === undefined ? "—" : number(value);
   const average = (total: number, count: number) =>
-    count > 0 ? `${number(Math.round(total / count))} ms` : "—";
+    count > 0 ? number(Math.round(total / count)) : "—";
   const time = (value: string) => {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN");
@@ -218,7 +234,7 @@ export function RequestActivitySection({
   const aggregate = activity?.aggregate ?? null;
   const avgAggregateTtft =
     aggregate?.ttftMs != null && aggregate.timed != null && aggregate.timed > 0
-      ? `${number(Math.round(aggregate.ttftMs / aggregate.timed))} ms`
+      ? number(Math.round(aggregate.ttftMs / aggregate.timed))
       : "—";
 
   return (
@@ -522,11 +538,11 @@ export function RequestActivitySection({
               <dd>{number(activity.reasoningTokens)}</dd>
             </div>
             <div>
-              <dt>{copy.requestActivity.colLatency}</dt>
+              <dt>{copy.requestActivity.avgLatency}</dt>
               <dd>{average(activity.latencyMsTotal, activity.latencyCount)}</dd>
             </div>
             <div>
-              <dt>{copy.requestActivity.colTtft}</dt>
+              <dt>{copy.requestActivity.avgTtft}</dt>
               <dd>{average(activity.ttftMsTotal, activity.ttftCount)}</dd>
             </div>
           </dl>
@@ -576,12 +592,14 @@ export function RequestActivitySection({
                         {optional(row.reasoningTokens)}
                       </td>
                       <td className="num" data-label={copy.requestActivity.colLatency}>
-                        {row.latencyMs === null ? "—" : `${number(row.latencyMs)} ms`}
+                        {optional(row.latencyMs)}
                       </td>
                       <td className="num" data-label={copy.requestActivity.colTtft}>
-                        {row.ttftMs === null ? "—" : `${number(row.ttftMs)} ms`}
+                        {optional(row.ttftMs)}
                       </td>
-                      <td data-label={copy.requestActivity.colStatus}>{row.status ?? "—"}</td>
+                      <td data-label={copy.requestActivity.colStatus}>
+                        <StatusChip status={row.status} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>

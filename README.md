@@ -199,6 +199,8 @@ TokenOwl 是一个小小的桌面伴侣，它回答一个问题 —— 而且**�
 - **按指标故障隔离。** 单个端点失败降级为该指标上的错误徽标，其余端点继续更新。整体故障时保留上一个可用快照、标记为 stale，并按有界指数退避重试。UI 永不冻结，也绝不悄悄归零。
 - **密钥轮换先验证后提交。** 更换 API Key 时，新密钥先写入一次性的候选凭据引用并真实请求供应商验证；只有确认有效才覆盖原引用。认证拒绝、限流、超时与服务端故障都是独立结果，任何失败路径都保留旧密钥。
 - **本地 Agent 使用量是独立数据域。** Claude Code 与 Codex 的本机会话记录（opt-in、只读、限定目录、增量扫描、幂等去重）与远端 API 额度分开统计，绝不合并显示；提示词正文与源码片段永远不读取，费用无价格表时一律显示未知。
+- **只读导入本机 Agent 配置。** 「从本地 AI 工具导入」只读取固定白名单：`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.cc-switch/cc-switch.db`（或旧 `config.json`）、OpenCode 的 `auth.json` 与 `opencode.json(c)`、Alma 的 `chat_threads.db`、Gemini/Antigravity 的 `settings.json`。源文件与 SQLite 始终只读打开，不执行 shell/profile/.env；预览只显示密钥是否存在，确认后由 Rust 重新读取并直接写入系统凭据库，SQLite 只保存凭据引用。
+- **Magpie Gateway 请求账本（可选，默认关闭）。** 仅接受字面回环地址（如 `http://127.0.0.1:9910`），先通过 `/api/hello` 校验身份，再读取 `/v1/magpie/usage` 聚合与 `/v1/magpie/usage/requests` 游标账本；默认从 `cursor=now` 开始，历史回填需用户主动点击。只保存白名单请求字段（时间、Agent、Provider、模型、Token 分类、成本、时延、TTFT、状态、来源），绝不保存 Prompt、响应正文、Header、密钥、IP、完整 URL 或私有账户标识；可在「请求活动」清除 TokenOwl 本地副本，不会修改 Magpie 自己的文件。
 - **版本化 SQLite 迁移**，带完整性检查、迁移前自动备份与逐迁移事务。
 
 ## 参与开发

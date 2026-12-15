@@ -3,9 +3,11 @@
 //! the local agent usage pipeline.
 
 use super::{AppRuntime, Arc, State, unix_seconds};
+use crate::importers::paths::PathResolver;
 use crate::storage::RequestActivitySummary;
+use crate::usage::ScanCursor;
 use crate::usage::magpie::{
-    self, MagpieClient, MagpieError, MagpieErrorCode, SOURCE_ID, validate_base_url,
+    self, MagpieClient, MagpieError, MagpieErrorCode, MagpieFeed, SOURCE_ID, validate_base_url,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -20,6 +22,9 @@ const MAX_DAYS: u32 = 366;
 pub struct MagpieSettingsView {
     pub enabled: bool,
     pub base_url: Option<String>,
+    /// True when `~/.config/magpie/usage.jsonl` exists; the ledger is then
+    /// read directly and no HTTP address is needed.
+    pub ledger_detected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +32,9 @@ pub struct MagpieSettingsView {
 pub struct MagpieSyncResult {
     pub applied: usize,
     pub pages: usize,
+    /// `ledger` for the local JSONL file, `http` for the optional gateway
+    /// feed.
+    pub mode: String,
     /// The last cursor committed. `None` before a feed has ever advanced.
     pub cursor: Option<String>,
 }
@@ -75,7 +83,11 @@ fn settings(state: &AppRuntime) -> Result<MagpieSettingsView, MagpieError> {
         .map_err(|_| storage_error())?
         .and_then(|value| value.as_str().map(str::to_owned))
         .filter(|value| !value.is_empty());
-    Ok(MagpieSettingsView { enabled, base_url })
+    Ok(MagpieSettingsView {
+        enabled,
+        base_url,
+        ledger_detected: PathResolver::from_env().magpie_ledger().is_some(),
+    })
 }
 
 #[tauri::command]
@@ -92,16 +104,17 @@ pub fn magpie_settings_set(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MagpieSettingsView, MagpieError> {
     let repository = state.repository().map_err(|_| storage_error())?;
+    let ledger_detected = PathResolver::from_env().magpie_ledger().is_some();
     let normalized = match base_url
         .as_deref()
         .map(str::trim)
         .filter(|url| !url.is_empty())
     {
         Some(url) => Some(validate_base_url(url)?),
-        None if enabled => {
+        None if enabled && !ledger_detected => {
             return Err(MagpieError::new(
                 MagpieErrorCode::InvalidUrl,
-                "enter the loopback address Magpie is listening on",
+                "no local Magpie ledger was found; enter the loopback address Magpie is listening on",
             ));
         }
         None => None,
@@ -117,6 +130,7 @@ pub fn magpie_settings_set(
     Ok(MagpieSettingsView {
         enabled,
         base_url: normalized.or_else(|| settings(&state).ok().and_then(|view| view.base_url)),
+        ledger_detected,
     })
 }
 
@@ -133,6 +147,11 @@ pub async fn magpie_sync(
             MagpieErrorCode::Disabled,
             "Magpie ledger sync is disabled",
         ));
+    }
+    // A running Magpie writes an append-only local ledger. Prefer it: the
+    // gateway's HTTP surface serves inference only and has no usage feed.
+    if let Some(path) = PathResolver::from_env().magpie_ledger() {
+        return sync_ledger(&state, &path);
     }
     let base_url = settings.base_url.ok_or_else(|| {
         MagpieError::new(
@@ -164,7 +183,72 @@ pub async fn magpie_sync(
     Ok(MagpieSyncResult {
         applied,
         pages,
+        mode: "http".to_owned(),
         cursor,
+    })
+}
+
+/// Reads the local JSONL ledger from its persisted byte cursor to EOF. Events
+/// are written in bounded transactions; only the final transaction advances
+/// the cursor, so a crash mid-scan re-reads the rest idempotently.
+fn sync_ledger(
+    state: &AppRuntime,
+    path: &std::path::Path,
+) -> Result<MagpieSyncResult, MagpieError> {
+    let repository = state.repository().map_err(|_| storage_error())?;
+    let stored = repository
+        .request_event_cursor(SOURCE_ID)
+        .map_err(|_| storage_error())?;
+    let cursor: Option<ScanCursor> = stored
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok());
+    let scan = magpie::scan_ledger(path, cursor.as_ref());
+    let cursor_json = scan
+        .cursor
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok());
+    let chunks: Vec<&[crate::usage::magpie::RequestEvent]> = scan.events.chunks(2_000).collect();
+    let mut applied = 0usize;
+    if chunks.is_empty() {
+        // Persist a cursor that advanced over blank/malformed lines without
+        // inventing an event.
+        if let Some(cursor) = cursor_json.as_deref() {
+            repository
+                .apply_request_feed(
+                    SOURCE_ID,
+                    &MagpieFeed {
+                        events: Vec::new(),
+                        tombstones: Vec::new(),
+                        next_cursor: Some(cursor.to_owned()),
+                    },
+                    unix_seconds(),
+                )
+                .map_err(|_| storage_error())?;
+        }
+    } else {
+        for (index, chunk) in chunks.iter().enumerate() {
+            let last = index + 1 == chunks.len();
+            repository
+                .apply_request_feed(
+                    SOURCE_ID,
+                    &MagpieFeed {
+                        events: chunk.to_vec(),
+                        tombstones: Vec::new(),
+                        next_cursor: last.then(|| cursor_json.clone()).flatten(),
+                    },
+                    unix_seconds(),
+                )
+                .map_err(|_| storage_error())?;
+            applied += chunk.len();
+        }
+    }
+    Ok(MagpieSyncResult {
+        applied,
+        pages: chunks.len().max(1),
+        mode: "ledger".to_owned(),
+        cursor: repository
+            .request_event_cursor(SOURCE_ID)
+            .map_err(|_| storage_error())?,
     })
 }
 

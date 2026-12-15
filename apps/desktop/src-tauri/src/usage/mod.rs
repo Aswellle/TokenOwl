@@ -217,6 +217,19 @@ pub(crate) fn scan_jsonl_file(
     file: &Path,
     cursors: &[ScanCursor],
     outcome: &mut ScanOutcome,
+    on_line: impl FnMut(&str, u64),
+) {
+    scan_jsonl_file_capped(file, cursors, outcome, MAX_FILE_BYTES, on_line);
+}
+
+/// [`scan_jsonl_file`] with an explicit total-size cap. The Magpie ledger is
+/// append-only and legitimately larger than a session file, so its reader
+/// raises the cap without weakening the agent-session scanner.
+pub(crate) fn scan_jsonl_file_capped(
+    file: &Path,
+    cursors: &[ScanCursor],
+    outcome: &mut ScanOutcome,
+    max_file_bytes: u64,
     mut on_line: impl FnMut(&str, u64),
 ) {
     // `symlink_metadata` does not follow links. The sources are restricted to
@@ -231,7 +244,7 @@ pub(crate) fn scan_jsonl_file(
             .push(format!("{}: not a regular file", file_label(file)));
         return;
     }
-    if metadata.len() > MAX_FILE_BYTES {
+    if metadata.len() > max_file_bytes {
         outcome
             .skipped
             .push(format!("{}: file exceeds the size cap", file_label(file)));

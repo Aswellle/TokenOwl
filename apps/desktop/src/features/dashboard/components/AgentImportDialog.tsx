@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { copy } from "../../../styles/copy";
 import type {
   AgentImportCandidateView,
@@ -129,7 +130,7 @@ export function AgentImportDialog({
       ? (copy.agentImport.reasons[result.errorCode] ?? result.errorCode)
       : copy.agentImport.failed;
 
-  return (
+  return createPortal(
     <div className="agent-import" role="dialog" aria-modal="true" aria-labelledby="agent-import-title">
       <div
         className="agent-import__panel"
@@ -300,7 +301,8 @@ export function AgentImportDialog({
           )}
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

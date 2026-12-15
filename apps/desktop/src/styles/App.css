@@ -3817,7 +3817,7 @@ button:disabled {
   padding: 20px;
   border: 1px solid var(--hairline);
   border-radius: 18px;
-  background: var(--surface);
+  background: var(--canvas-solid);
   box-shadow: 0 24px 80px color-mix(in srgb, #000 28%, transparent);
 }
 

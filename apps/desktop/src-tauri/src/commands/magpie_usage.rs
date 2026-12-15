@@ -16,6 +16,9 @@ const ENABLED_KEY: &str = "magpie_enabled";
 const BASE_URL_KEY: &str = "magpie_base_url";
 const DEFAULT_DAYS: u32 = 30;
 const MAX_DAYS: u32 = 366;
+/// Gateway events are kept for the same one-year horizon as local history.
+const REQUEST_EVENT_RETENTION_SECS: u64 = 366 * 86_400;
+const MAX_REQUEST_EVENTS: i64 = 250_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,7 +154,12 @@ pub async fn magpie_sync(
     // A running Magpie writes an append-only local ledger. Prefer it: the
     // gateway's HTTP surface serves inference only and has no usage feed.
     if let Some(path) = PathResolver::from_env().magpie_ledger() {
-        return sync_ledger(&state, &path);
+        let runtime = Arc::clone(state.inner());
+        return tauri::async_runtime::spawn_blocking(move || sync_ledger(&runtime, &path))
+            .await
+            .map_err(|_| {
+                MagpieError::new(MagpieErrorCode::Storage, "Magpie ledger scan failed")
+            })?;
     }
     let base_url = settings.base_url.ok_or_else(|| {
         MagpieError::new(
@@ -180,6 +188,11 @@ pub async fn magpie_sync(
         }
         cursor = next;
     }
+    let _ = repository.prune_request_events(
+        unix_seconds(),
+        REQUEST_EVENT_RETENTION_SECS,
+        MAX_REQUEST_EVENTS,
+    );
     Ok(MagpieSyncResult {
         applied,
         pages,
@@ -242,6 +255,11 @@ fn sync_ledger(
             applied += chunk.len();
         }
     }
+    let _ = repository.prune_request_events(
+        unix_seconds(),
+        REQUEST_EVENT_RETENTION_SECS,
+        MAX_REQUEST_EVENTS,
+    );
     Ok(MagpieSyncResult {
         applied,
         pages: chunks.len().max(1),
@@ -250,6 +268,14 @@ fn sync_ledger(
             .request_event_cursor(SOURCE_ID)
             .map_err(|_| storage_error())?,
     })
+}
+
+#[tauri::command]
+pub fn magpie_clear(state: State<'_, Arc<AppRuntime>>) -> Result<usize, MagpieError> {
+    let repository = state.repository().map_err(|_| storage_error())?;
+    repository
+        .clear_request_events(SOURCE_ID)
+        .map_err(|_| storage_error())
 }
 
 #[tauri::command]

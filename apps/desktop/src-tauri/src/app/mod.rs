@@ -1242,6 +1242,7 @@ fn tauri_builder() -> tauri::Builder<tauri::Wry> {
 /// # Panics
 ///
 /// Panics when the Tauri runtime fails to start, which is fatal for the process.
+#[allow(clippy::too_many_lines)]
 pub fn run() {
     tauri_builder()
         .setup(|app| {
@@ -1312,6 +1313,7 @@ pub fn run() {
             commands::magpie_settings_set,
             commands::magpie_sync,
             commands::magpie_activity,
+            commands::magpie_clear,
             commands::accounts_refresh,
             commands::account_endpoint_test,
             commands::diagnostics_preview,

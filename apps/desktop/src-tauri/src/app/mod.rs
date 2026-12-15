@@ -1312,6 +1312,8 @@ pub fn run() {
             commands::magpie_settings_get,
             commands::magpie_settings_set,
             commands::magpie_sync,
+            commands::magpie_reset_cursor,
+            commands::magpie_backfill,
             commands::magpie_activity,
             commands::magpie_clear,
             commands::accounts_refresh,

@@ -52,6 +52,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "request_events",
         sql: include_str!("0006_request_events.sql"),
     },
+    Migration {
+        version: 7,
+        name: "request_activity_fields",
+        sql: include_str!("0007_request_activity_fields.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "clear_private_request_account_refs",
+        sql: include_str!("0008_clear_private_request_account_refs.sql"),
+    },
 ];
 
 pub const SCHEMA_VERSION: i32 = MIGRATIONS[MIGRATIONS.len() - 1].version;

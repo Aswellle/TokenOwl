@@ -15,6 +15,7 @@ use crate::networking::{HttpClient, HttpClientConfig};
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use std::time::Duration;
 use url::Url;
 
@@ -22,6 +23,8 @@ pub const SOURCE_ID: &str = "magpie";
 pub const MAX_EVENTS_PER_PAGE: usize = 1_000;
 pub const MAX_PAGES_PER_SYNC: usize = 10;
 const MAX_FIELD_CHARS: usize = 128;
+/// Magpie's append-only ledger can exceed the 64 MiB session-file cap.
+const MAX_LEDGER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// One request as reported by the gateway. Missing fields stay `None`; they
 /// are never inferred from other values.
@@ -289,7 +292,11 @@ pub fn parse_feed(body: &str) -> Result<MagpieFeed, MagpieError> {
 }
 
 fn parse_event(item: &Value) -> Option<RequestEvent> {
-    let source_event_id = event_id(item)?;
+    parse_event_with_fallback(item, None)
+}
+
+fn parse_event_with_fallback(item: &Value, fallback_id: Option<String>) -> Option<RequestEvent> {
+    let source_event_id = event_id(item).or(fallback_id)?;
     let occurred_at = [
         "occurredAt",
         "occurred_at",
@@ -297,6 +304,7 @@ fn parse_event(item: &Value) -> Option<RequestEvent> {
         "createdAt",
         "created_at",
         "time",
+        "t",
     ]
     .into_iter()
     .find_map(|key| item.get(key))
@@ -312,6 +320,7 @@ fn parse_event(item: &Value) -> Option<RequestEvent> {
                 "account",
                 "accountId",
                 "keyName",
+                "providerAccount",
             ],
         ),
         provider: text(item, &["provider", "vendor"]),
@@ -323,6 +332,7 @@ fn parse_event(item: &Value) -> Option<RequestEvent> {
                 "input_tokens",
                 "promptTokens",
                 "prompt_tokens",
+                "in",
             ],
         ),
         output_tokens: number(
@@ -332,12 +342,26 @@ fn parse_event(item: &Value) -> Option<RequestEvent> {
                 "output_tokens",
                 "completionTokens",
                 "completion_tokens",
+                "out",
             ],
         ),
-        cache_read_tokens: number(item, &["cacheReadTokens", "cache_read_tokens", "cacheRead"]),
+        cache_read_tokens: number(
+            item,
+            &[
+                "cacheReadTokens",
+                "cache_read_tokens",
+                "cacheRead",
+                "cache_read",
+            ],
+        ),
         cache_write_tokens: number(
             item,
-            &["cacheWriteTokens", "cache_write_tokens", "cacheWrite"],
+            &[
+                "cacheWriteTokens",
+                "cache_write_tokens",
+                "cacheWrite",
+                "cache_write",
+            ],
         ),
         cost_estimate: decimal(
             item,
@@ -352,9 +376,9 @@ fn parse_event(item: &Value) -> Option<RequestEvent> {
         currency: text(item, &["currency"]).map(|value| value.to_ascii_uppercase()),
         latency_ms: number(
             item,
-            &["latencyMs", "latency_ms", "durationMs", "duration_ms"],
+            &["latencyMs", "latency_ms", "durationMs", "duration_ms", "ms"],
         ),
-        status: text(item, &["status"]),
+        status: status_text(item),
     })
 }
 
@@ -365,16 +389,28 @@ fn event_id(item: &Value) -> Option<String> {
     if let Some(value) = item.as_u64() {
         return Some(value.to_string());
     }
-    ["id", "eventId", "event_id", "requestId", "request_id"]
-        .into_iter()
-        .find_map(|key| item.get(key))
-        .and_then(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| value.as_u64().map(|number| number.to_string()))
-        })
-        .and_then(|value| bounded(&value).map(str::to_owned))
+    // `req` is Magpie's model/route label, not a request identity — using it
+    // collapsed tens of thousands of requests into a few hundred rows. The
+    // trace id is unique per request; `route_id` is the stable fallback.
+    [
+        "rid",
+        "response_id",
+        "route_id",
+        "id",
+        "eventId",
+        "event_id",
+        "requestId",
+        "request_id",
+    ]
+    .into_iter()
+    .find_map(|key| item.get(key))
+    .and_then(|value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| value.as_u64().map(|number| number.to_string()))
+    })
+    .and_then(|value| bounded(&value).map(str::to_owned))
 }
 
 fn text(item: &Value, keys: &[&str]) -> Option<String> {
@@ -416,6 +452,59 @@ fn parse_timestamp(value: &Value) -> Option<String> {
         .map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
+fn status_text(item: &Value) -> Option<String> {
+    let value = item.get("status")?;
+    let text = value
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.as_i64().map(|number| number.to_string()))?;
+    bounded(&text).map(str::to_owned)
+}
+
+/// One scan of Magpie's local JSONL ledger. Events are returned in file order;
+/// the cursor points after the last complete line and is persisted as JSON in
+/// `request_event_cursors`.
+#[derive(Debug, Clone)]
+pub struct LedgerScan {
+    pub events: Vec<RequestEvent>,
+    pub cursor: Option<super::ScanCursor>,
+    pub skipped: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+pub fn scan_ledger(path: &Path, cursor: Option<&super::ScanCursor>) -> LedgerScan {
+    let mut outcome = super::ScanOutcome {
+        source_id: SOURCE_ID.to_owned(),
+        scanned_files: 0,
+        events: Vec::new(),
+        cursors: Vec::new(),
+        skipped: Vec::new(),
+        errors: Vec::new(),
+    };
+    let cursors: Vec<super::ScanCursor> = cursor.cloned().into_iter().collect();
+    let mut events = Vec::new();
+    super::scan_jsonl_file_capped(
+        path,
+        &cursors,
+        &mut outcome,
+        MAX_LEDGER_BYTES,
+        |line, offset| {
+            if let Ok(value) = serde_json::from_str::<Value>(line)
+                && let Some(event) =
+                    parse_event_with_fallback(&value, Some(format!("line:{offset}")))
+            {
+                events.push(event);
+            }
+        },
+    );
+    LedgerScan {
+        events,
+        cursor: outcome.cursors.into_iter().next(),
+        skipped: outcome.skipped,
+        errors: outcome.errors,
+    }
+}
+
 fn bounded(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()
@@ -427,6 +516,7 @@ fn bounded(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
 
     #[test]
     fn only_literal_loopback_addresses_are_accepted() {
@@ -524,6 +614,45 @@ mod tests {
             assert_eq!(feed.next_cursor.as_deref(), Some("c1"));
         });
         server.join().expect("server");
+    }
+
+    #[test]
+    fn the_local_jsonl_ledger_scans_incrementally_with_its_real_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "tokenowl-magpie-ledger-{}-{}",
+            std::process::id(),
+            nanoid::nanoid!(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("usage.jsonl");
+        std::fs::write(
+            &path,
+            "{\"t\":\"2026-12-15T04:00:00Z\",\"rid\":\"trace_1\",\"provider\":\"anthropic\",\"providerAccount\":\"work\",\"model\":\"claude-sonnet\",\"in\":12,\"out\":3,\"cache_read\":4,\"cache_write\":1,\"ms\":250,\"status\":200}\n",
+        )
+        .expect("write");
+        let first = scan_ledger(&path, None);
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(first.events[0].source_event_id, "trace_1");
+        assert_eq!(first.events[0].input_tokens, Some(12));
+        assert_eq!(first.events[0].output_tokens, Some(3));
+        assert_eq!(first.events[0].cache_read_tokens, Some(4));
+        assert_eq!(first.events[0].latency_ms, Some(250));
+        assert_eq!(first.events[0].status.as_deref(), Some("200"));
+        assert_eq!(first.events[0].account_ref.as_deref(), Some("work"));
+        let cursor = first.cursor.expect("cursor");
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open")
+            .write_all(
+                b"{\"t\":\"2026-12-15T04:01:00Z\",\"rid\":\"trace_2\",\"model\":\"gpt-5\",\"in\":1}\n",
+            )
+            .expect("append");
+        let second = scan_ledger(&path, Some(&cursor));
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(second.events[0].source_event_id, "trace_2");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -164,6 +164,30 @@ impl PathResolver {
         ]
     }
 
+    /// Magpie's append-only request ledger. Magpie (Go/Bun) writes
+    /// `~/.config/magpie/usage.jsonl` on every platform, so the user's home
+    /// path is checked first; the platform config directory is a fallback.
+    pub fn magpie_ledger_candidates(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if let Some(home) = self.home.as_ref() {
+            paths.push(home.join(".config").join("magpie").join("usage.jsonl"));
+        }
+        if let Some(config) = self.config_home.as_ref() {
+            let candidate = config.join("magpie").join("usage.jsonl");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+        paths
+    }
+
+    /// The existing Magpie ledger, when one is present.
+    pub fn magpie_ledger(&self) -> Option<PathBuf> {
+        self.magpie_ledger_candidates()
+            .into_iter()
+            .find(|path| path.is_file())
+    }
+
     /// Alma's `chat_threads.db` in the OS config directory.
     pub fn alma_db(&self) -> Option<PathBuf> {
         match self.system {

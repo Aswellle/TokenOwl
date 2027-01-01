@@ -639,6 +639,25 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A parser is marked verified only after it has read real files on a
+    /// real installation. Claude Code has; Codex and `OpenCode` have not, and
+    /// matching the public schema is not the same thing.
+    #[test]
+    fn only_parsers_verified_on_a_real_installation_are_marked_verified() {
+        let flags: Vec<(String, bool)> = known_sources()
+            .into_iter()
+            .map(|source| (source.id, source.verified))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                ("claude-code".to_owned(), true),
+                ("codex".to_owned(), false),
+                ("opencode".to_owned(), false),
+            ]
+        );
+    }
+
     #[test]
     fn unparsable_timestamps_are_rejected_not_silently_zeroed() {
         let mut path = std::env::temp_dir();

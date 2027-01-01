@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "./fixtures";
-import { testCredentialTargets } from "./native-app";
+import { answerFileDialog, testCredentialTargets } from "./native-app";
 import {
   accountRow,
   createCustomAccount,
@@ -15,6 +17,8 @@ const IMPORTED_KEY = ["sk", "native", "old"].join("-");
  * Secret-free backup round trip and the reviewed diagnostics bundle, both
  * through the real commands. The backup is re-imported only after a key
  * re-entry, and the diagnostics export is refused once the preview is stale.
+ * The re-import goes through the native file dialog, answered by window
+ * messages with the exported file's path.
  */
 test("account backup round-trips without secrets and diagnostics export requires a fresh preview", async ({
   app,
@@ -79,11 +83,38 @@ test("account backup round-trips without secrets and diagnostics export requires
     .poll(async () => (await testCredentialTargets(service)).length)
     .toBe(0);
 
-  // Re-import: preview no longer flags a duplicate, and the row requires a
-  // fresh key before the normal create path runs.
+  // Re-import through the native picker: cancelling leaves the form as it
+  // was, a file that is not text is reported, and the exported backup fills
+  // the payload from disk and is previewed without a second click. The row
+  // still requires a fresh key before the normal create path runs.
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByLabel("备份文件内容（JSON）").fill(backup.text);
-  await page.getByRole("button", { name: "校验并预览" }).click();
+  const pick = page.locator(".backup__pick");
+  const payloadBox = page.getByLabel("备份文件内容（JSON）");
+  const pickedNote = page.getByRole("status").filter({ hasText: "已读取" });
+  await pick.scrollIntoViewIfNeeded();
+
+  await pick.click();
+  expect(await answerFileDialog(app.pid, "cancel")).toBe(true);
+  await expect(pick).toHaveText("选择文件…");
+  await expect(payloadBox).toHaveValue("");
+  await expect(pickedNote).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  // UTF-16 bytes: a backup renamed from another export is refused, not
+  // decoded lossily, and the previous (empty) payload is kept.
+  const notText = path.join(app.dirs.appData, "exports", "not-a-backup.json");
+  await fs.writeFile(notText, Buffer.from([0xff, 0xfe, 0x7b, 0x00, 0x7d, 0x00]));
+  await pick.click();
+  expect(await answerFileDialog(app.pid, "open", notText)).toBe(true);
+  await expect(page.getByRole("alert")).toHaveText(/无法读取所选文件/);
+  await expect(payloadBox).toHaveValue("");
+  await fs.rm(notText);
+
+  await pick.click();
+  expect(await answerFileDialog(app.pid, "open", backup.path)).toBe(true);
+  await expect(pickedNote).toHaveText(`已读取 ${path.basename(backup.path)}`);
+  await expect(payloadBox).toHaveValue(backup.text);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByText(/备份格式版本 1 · 1 个账户/)).toBeVisible();
   await expect(page.getByText("已有同名账户")).toHaveCount(0);
   await page.getByLabel("备份账户 的 API 密钥").fill(IMPORTED_KEY);

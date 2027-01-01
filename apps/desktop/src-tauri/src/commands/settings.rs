@@ -1,7 +1,7 @@
 //! Settings command surface, split out of the former single-file module.
 
 use super::{AppRuntime, Arc, CommandError, CredentialStore, LocalRepository, State};
-use crate::networking::{ProxyRoute, ProxyRouting};
+use crate::networking::{ProxyRoute, ProxyRouting, SystemProxyView};
 
 /// OS credential-store reference for the user-configured proxy URL. It may
 /// embed proxy credentials (`http://user:pass@host:port`), so it rides the
@@ -107,6 +107,16 @@ pub(super) fn proxy_routing_from(repository: &LocalRepository) -> ProxyRouting {
 #[tauri::command]
 pub fn proxy_routing_get(state: State<'_, Arc<AppRuntime>>) -> Result<ProxyRouting, CommandError> {
     Ok(state.proxy_state.routing())
+}
+
+/// What the system route uses right now, as `networking::system_proxy`
+/// resolved it: sources and endpoints, never credentials. The app re-resolves
+/// on its own and announces each change with `system-proxy:updated`.
+#[tauri::command]
+pub fn proxy_system_get(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<SystemProxyView, CommandError> {
+    Ok(state.proxy_state.system_view())
 }
 
 /// Persists and applies the routing policy immediately: the transport reads

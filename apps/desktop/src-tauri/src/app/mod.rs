@@ -1259,10 +1259,58 @@ async fn updater_drill(app: AppHandle) {
     app.restart();
 }
 
+/// How often the system proxy is resolved again. Windows offers no cheap
+/// change notification for it, and reading three registry values costs
+/// nothing; a downloaded setup script is reused for minutes, not re-fetched.
+#[cfg(windows)]
+const SYSTEM_PROXY_POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the first account refresh waits for the system proxy's first
+/// resolution. It normally lands within milliseconds; the bound only matters
+/// when a setup script cannot be fetched, and the refresh then goes ahead.
+#[cfg(windows)]
+const FIRST_RESOLUTION_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Keeps the system proxy current: resolves it as the app starts and then on
+/// a short cadence, so switching the system proxy — or the proxy tool behind
+/// it — reaches the next request without a restart, and the settings page
+/// learns of each change.
+#[cfg(windows)]
+fn start_system_proxy_task(app: &AppHandle) {
+    use crate::networking::system_proxy;
+
+    let Some(runtime) = app.try_state::<Arc<commands::AppRuntime>>() else {
+        return;
+    };
+    let proxy_state = Arc::clone(&runtime.proxy_state);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut script = system_proxy::ScriptCache::default();
+        loop {
+            let resolution = system_proxy::resolve(&mut script).await;
+            if proxy_state.set_system(resolution) {
+                let _ = handle.emit("system-proxy:updated", ());
+            }
+            tokio::time::sleep(SYSTEM_PROXY_POLL).await;
+        }
+    });
+}
+
 fn start_background_tasks(app: &AppHandle) {
     let handle = app.clone();
 
     tauri::async_runtime::spawn(async move {
+        // The first refresh may already need the system proxy, and a request
+        // sent before its first resolution would go direct and fail. Give
+        // that resolution a moment instead of racing it.
+        if cfg!(windows)
+            && let Some(runtime) = handle.try_state::<Arc<commands::AppRuntime>>()
+        {
+            runtime
+                .proxy_state
+                .wait_for_first_resolution(FIRST_RESOLUTION_WAIT)
+                .await;
+        }
         loop {
             // The plan decides which accounts are actually due: per-provider
             // defaults, the user's cadence preference, the opt-in adaptive
@@ -1530,6 +1578,7 @@ pub fn run() {
             }
             setup_tray(app)?;
             setup_shortcuts(app.handle());
+            start_system_proxy_task(app.handle());
             start_background_tasks(app.handle());
             start_local_usage_task(app.handle());
             start_updater_task(app.handle());
@@ -1577,6 +1626,7 @@ pub fn run() {
             commands::proxy_set,
             commands::proxy_routing_get,
             commands::proxy_routing_set,
+            commands::proxy_system_get,
             commands::lan_trust_list,
             commands::lan_trust_add,
             commands::lan_trust_remove,

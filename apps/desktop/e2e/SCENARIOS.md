@@ -288,7 +288,7 @@ F16 压力提示 `未上报窗口额度`。新增 e2e `?scenario=balance-only`�
 | 降级路径 | 500 / 429(Retry-After) / 非 JSON 200 均保留最后快照并显示错误类；401 端点测试归为“认证失败” | e2e-native/degraded.spec.ts |
 | 备份/诊断 | 导出不含密钥、删除后导入预览、逐条重输 Key 创建；诊断预览/导出、token 过期拒绝写第二份文档；删除账户清理 keyring | e2e-native/backup-diagnostics.spec.ts |
 | 通知 | 低额度真实触发、单条/全部已读、总开关与依赖字段锁定、阈值 blur 保存 | e2e-native/notifications.spec.ts |
-| 本地用量 | Claude Code + Codex fixture、opt-in 门禁、cursor 续扫、重复扫描零新增、清除/禁用、提示词不落库 | e2e-native/local-usage.spec.ts |
+| 本地用量 | Claude Code + Codex fixture、opt-in 门禁（启用即触发扫描）、cursor 续扫、重复扫描零新增、清除/禁用、提示词不落库；面板由后台循环的 `local-usage:updated` 事件驱动刷新（Rust 单元测试覆盖禁用源不被读取、节奏钳制、并发扫描只入库一次、OpenCode 数据库只读读取） | e2e-native/local-usage.spec.ts、src/test/LocalUsageSection.test.tsx |
 | 社区清单 | 有效包加载/创建、映射 usage、reset 端点真实请求、无效包列入 skipped | e2e-native/community.spec.ts |
 | 重启持久化 | 刷新节奏/自适应、dock 折叠、通知静音、代理 URL 跨进程保留；代理密码读回掩码且不落盘 | e2e-native/persistence.spec.ts |
 | 代理分流 | 国内供应商直连、国际供应商走代理的传输级断言（代理收到绝对 URI、直连不经过代理）；适配器按账户 region 选路；切换策略后下一次请求即生效；非法/缺失策略回退到安全默认 | tests/proxy_transport.rs、commands::settings |

@@ -334,3 +334,53 @@ Skills 与工具：读取并遵循 `security-audit`、`code-review-skill`、`fro
 | `semgrep`（p/rust + p/typescript + p/owasp-top-ten） | 37 INFO，0 actionable |
 | `pnpm e2e:native` | **14 passed**（2.3 min，含单实例用例） |
 | `pnpm typecheck` / `pnpm test` | 0 错误；**214 passed / 27 files** |
+
+## 16. 系统代理路线：真实解析与本机验证（2027-01-01）
+
+### 问题
+
+「系统代理」路线此前完全交给 HTTP 库的平台探测。它在 Windows 上只读环境变量与 Internet Settings 里的手动代理，而且只在构建客户端时读一次，于是：
+
+- 自动配置脚本（PAC）被忽略。Clash Verge 等工具默认的「系统代理 + PAC」模式下，选择「系统代理」的请求实际在直连——开发机上实测即如此。
+- 系统代理开关或代理端口变化后要重启应用才生效，而设置页文案写的是「切换后下一次请求即生效」。
+
+### 处理
+
+| 项 | 处理 | 验证 |
+|---|---|---|
+| 自行解析系统代理 | 新增 `networking/system_proxy.rs`，按 Windows 的优先级：环境变量（curl 规则，CGI 下忽略大写 `HTTP_PROXY`）→ 设置脚本 → 手动代理。`ProxyServer` 支持单地址与 `http=` / `https=` / `socks=` 分协议写法；`ProxyOverride` 与 `NO_PROXY` 合并为同一份绕过规则（通配、`<local>`、地址、网段，`192.168.*` 按 IPv4 网段识别）；不是地址的条目丢弃而不猜。回环地址（localhost、127.0.0.0/8、::1）始终绕过任何系统代理 | 13 个单元测试 |
+| PAC 不执行 | 脚本只按文本读取字符串字面量（跳过注释）；仅当其中出现的所有代理都指向同一台服务器时采用，多个服务器或运行时拼装的地址一律报告原因。下载直连、不跟随重定向、2 s 连接 / 5 s 总超时、1 MiB 上限，5 分钟内复用缓存 | `a_setup_script_is_downloaded_once_and_its_single_proxy_used` 等集成测试 |
+| 变更即时生效 | `ProxyState` 记录最近一次解析；系统客户端按快照构建，快照变化即重建，连接池一并更换，不会复用经旧代理建立的连接。后台任务启动即解析，之后每 10 s 重读注册表；首轮账户刷新最多等待首次解析 6 s，避免抢在它之前直连 | `a_changed_system_proxy_is_used_by_the_very_next_request` 等 3 项 |
+| 可见性 | 新增 `proxy_system_get` 与 `system-proxy:updated` 事件；设置页「网络代理」显示系统路线当前使用的代理、来源与直连例外数，无法读取或无法判定脚本时给出原因与出路。只回传 `scheme://host:port`，环境变量里的账号密码不进入界面与 Debug 输出 | `ProxySection.test.tsx` 3 项、预览 e2e 1 项、真实二进制截图核对 |
+| 文案 | 「切换后下一次请求即生效」改为如实描述：跟随系统设置（手动代理与自动配置脚本），变化后最多 10 秒自动跟上 | — |
+
+依赖说明：`windows-registry 0.6` 作为 Windows 目标的直接依赖——此前已经由 HTTP 库的系统代理探测引入，版本不变，锁文件只多出 `tokenowl` 包依赖列表里的一行；reqwest 启用 `socks` feature——该 feature 不引入任何 crate，只是编译 reqwest 自带的 SOCKS 客户端，用于 `socks=` 与脚本中的 `SOCKS5`。未新增 crate，未变更任何版本。
+
+### 本机真实验证
+
+`tests/proxy_transport.rs` 中带 `#[ignore]` 的 `the_real_system_proxy_is_reached_and_really_proxies`（手动运行，不进 CI）：读取本机真实的 Internet Settings 与设置脚本，经「系统代理」路线请求国际端点，并用操作系统的连接表核对证据。
+
+- 解析结果：`auto_config`（PAC）→ `127.0.0.1:7897`，即此前被忽略的那条路径。
+- 直连请求前后，本进程到代理端口的已建立连接数不变；系统路线请求后新增 1 条到该端口的连接，端点返回 200（0.5–2.1 s）。连续 10 次运行结果一致。
+- 真实二进制（`pnpm e2e:native`）在本机的 PAC 系统代理下 14 项全部通过：回环夹具供应商在系统路线上照常直连；设置页状态行与 `proxy_system_get` 一致显示上述端点。
+
+### 仍未闭合的验证边界
+
+- **出口地址无法区分路线**：本机运行 Clash Verge 的 TUN 模式（存在 `Meta Tunnel` 网卡），「直连」流量同样被代理工具接管，两条路线出口相同。上面的证据取自连接表而非出口地址；无 TUN 的机器上出口是否不同未验证。
+- **一次未能复现的异常**：该测试最早的一次运行中，直连请求之后即观察到一条到代理端口的连接（断言失败）；随后 10 次均正常，未能定位。测试已改为相对请求前基线比较。
+- **WPAD 不支持**：「自动检测设置」既不发现也不报告，此时系统路线直连。
+- **脚本只做静态读取**：多代理 PAC、依赖 `dnsResolve` 或运行时逻辑的 PAC 不求值，只在唯一服务器时采用。
+- **静态代理未经真机**：手动代理（`ProxyEnable=1`）与 `socks=` 写法只有单元 / 集成测试覆盖——本轮不改动本机的系统代理设置。
+- **非 Windows 平台未改动**：系统代理仍由 HTTP 库探测，界面不显示该状态行；macOS / Linux 未验证。
+
+### 验证（2027-01-01，Windows 11）
+
+| 门禁 | 结果 |
+|---|---|
+| `cargo test -j 2` | 单元 **464 passed**；集成 **68 passed / 1 ignored**（忽略项即上述真实验证） |
+| `cargo +1.100.0 clippy --all-targets --all-features -- -D warnings` | 0 错误 |
+| `cargo +1.100.0 fmt --all -- --check` | 干净 |
+| `pnpm typecheck` / `pnpm test` | 0 错误；**231 passed / 29 files** |
+| `pnpm build` | 成功 |
+| `pnpm e2e`（预览） | **139 passed**（12.1 min） |
+| `pnpm e2e:native`（真实二进制） | **14 passed**（2.7 min） |

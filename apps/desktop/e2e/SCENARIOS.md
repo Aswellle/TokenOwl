@@ -291,7 +291,7 @@ F16 压力提示 `未上报窗口额度`。新增 e2e `?scenario=balance-only`�
 | 本地用量 | Claude Code + Codex fixture、opt-in 门禁（启用即触发扫描）、cursor 续扫、重复扫描零新增、清除/禁用、提示词不落库；面板由后台循环的 `local-usage:updated` 事件驱动刷新（Rust 单元测试覆盖禁用源不被读取、节奏钳制、并发扫描只入库一次、OpenCode 数据库只读读取） | e2e-native/local-usage.spec.ts、src/test/LocalUsageSection.test.tsx |
 | 社区清单 | 有效包加载/创建、映射 usage、reset 端点真实请求、无效包列入 skipped | e2e-native/community.spec.ts |
 | 重启持久化 | 刷新节奏/自适应、dock 折叠、通知静音、代理 URL 跨进程保留；代理密码读回掩码且不落盘 | e2e-native/persistence.spec.ts |
-| 代理分流 | 国内供应商直连、国际供应商走代理的传输级断言（代理收到绝对 URI、直连不经过代理）；适配器按账户 region 选路；切换策略后下一次请求即生效；非法/缺失策略回退到安全默认 | tests/proxy_transport.rs、commands::settings |
+| 代理分流 | 国内供应商直连、国际供应商走代理的传输级断言（代理收到绝对 URI、直连不经过代理）；适配器按账户 region 选路；切换策略后下一次请求即生效；非法/缺失策略回退到安全默认；系统路线经后端解析出的系统代理转发、回环目标始终绕过、系统代理变化后下一次请求即走新代理、PAC 脚本经 HTTP 读取一次并缓存、无法读取或含多个代理时如实报告 | tests/proxy_transport.rs、commands::settings、networking::system_proxy；真实系统代理的验证是 `tests/proxy_transport.rs` 中带 `#[ignore]` 的 `the_real_system_proxy_is_reached_and_really_proxies`（读取本机真实代理设置并联网，需手动运行） |
 | 设置自动保存 | 通知数值项聚焦后离开且未改动 → 不写库、不显示“已保存”；清空本已为空的余额下限视为未改动；越界值原地报错且不写库 | src/test/NotificationSection.test.tsx |
 | 原生窗口 | 56×56 逻辑 tool window、DPI 感知 Win32 矩形/exStyle、双环读数、面板↔Bubble 双向交接 | e2e-native/window-bubble.spec.ts |
 | 可访问性 | 四个已填充视图的 landmark/标题层级/按钮名/控件标签/重复 id/24px 目标/不透底背景对比度；焦点环、LAN 对话框 Tab 陷阱、560×480 与宽窗 reflow | e2e-native/accessibility.spec.ts |

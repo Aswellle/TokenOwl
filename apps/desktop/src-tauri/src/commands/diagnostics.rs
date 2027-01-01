@@ -115,10 +115,11 @@ fn build_bundle(runtime: &AppRuntime) -> Result<(String, String), CommandError> 
         _ => Vec::new(),
     };
     let local_usage_counts = repository.local_usage_counts().unwrap_or_default();
-    let proxy_configured = runtime
-        .credentials
-        .resolve(super::settings::PROXY_CREDENTIAL_REF)
-        .is_ok();
+    // The transport's own answer: the custom proxy URL is loaded from the
+    // credential store once at startup and kept current by `proxy_set`. The
+    // preview and the export each build a bundle, and a keyring lookup that
+    // fails or flips in between would reject the export as changed.
+    let proxy_configured = runtime.proxy_state.custom_url().is_some();
 
     let accounts = repository.accounts()?;
     let mut account_views = Vec::with_capacity(accounts.len());
@@ -368,13 +369,14 @@ mod tests {
             .credentials
             .set("account/secret-ref", "sk-live-must-not-appear")
             .expect("keyring");
+        let proxy_url = "http://user:p4ssw0rd@proxy.internal:8080".to_owned();
+        // Stored and recorded the way `proxy_set` does: the bundle reads
+        // `proxyConfigured` from the transport's state, not from the store.
         runtime
             .credentials
-            .set(
-                "transport/proxy",
-                "http://user:p4ssw0rd@proxy.internal:8080",
-            )
+            .set("transport/proxy", &proxy_url)
             .expect("proxy");
+        runtime.proxy_state.set_custom_url(Some(proxy_url));
         seed(
             &runtime,
             "generic.openai_compatible:account-1",

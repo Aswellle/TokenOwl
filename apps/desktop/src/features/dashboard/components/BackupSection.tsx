@@ -8,6 +8,7 @@ import type {
   AccountImportPreview,
   AccountViewModel,
   DashboardBridge,
+  PickedImportFile,
 } from "../../../types";
 
 type RowState =
@@ -30,9 +31,10 @@ function apiFormatOf(entry: AccountImportEntryViewModel): "openai_compatible" | 
 
 /**
  * Secret-free account backup. Export selects account configs only; import
- * previews a pasted document, then each row requires a fresh API key and goes
- * through the normal create path (first-refresh verification and LAN consent
- * included). Nothing is created by the preview itself.
+ * loads a backup — picked through the native dialog or pasted — previews it,
+ * then each row requires a fresh API key and goes through the normal create
+ * path (first-refresh verification and LAN consent included). Nothing is
+ * created by the preview itself.
  */
 export function BackupSection({
   bridge,
@@ -50,6 +52,9 @@ export function BackupSection({
   const [exportResult, setExportResult] = useState<AccountConfigExportResult | null>(null);
   const [exportFailed, setExportFailed] = useState(false);
   const [payload, setPayload] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [pickedName, setPickedName] = useState<string | null>(null);
+  const [pickFailed, setPickFailed] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<AccountImportPreview | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -101,20 +106,41 @@ export function BackupSection({
     }
   };
 
-  const checkPayload = async () => {
+  const checkPayload = async (text: string = payload) => {
     setPreviewing(true);
     setPreviewFailed(false);
     setPreview(null);
     setRows({});
     setKeys({});
     try {
-      const view = await bridge.previewAccountImport(payload);
+      const view = await bridge.previewAccountImport(text);
       setPreview(view);
     } catch {
       setPreviewFailed(true);
     } finally {
       setPreviewing(false);
     }
+  };
+
+  // The native dialog is modal, so only one pick can be in flight. Cancelling
+  // leaves the form exactly as it was; a read file fills the textarea and is
+  // previewed straight away, saving the user the second click.
+  const pickFile = async () => {
+    setPicking(true);
+    setPickFailed(false);
+    let file: PickedImportFile | null;
+    try {
+      file = await bridge.pickImportFile();
+    } catch {
+      setPickFailed(true);
+      return;
+    } finally {
+      setPicking(false);
+    }
+    if (!file) return;
+    setPayload(file.payload);
+    setPickedName(file.fileName);
+    await checkPayload(file.payload);
   };
 
   const createEntry = async (
@@ -259,9 +285,19 @@ export function BackupSection({
         </h3>
         <p className="settings-group__intro">{copy.backup.importIntro}</p>
         <div className="field">
-          <label className="field__label" htmlFor="backup-payload">
-            {copy.backup.payloadLabel}
-          </label>
+          <div className="backup__source">
+            <label className="field__label" htmlFor="backup-payload">
+              {copy.backup.payloadLabel}
+            </label>
+            <button
+              className="btn btn--quiet backup__pick"
+              type="button"
+              onClick={() => void pickFile()}
+              disabled={picking || previewing}
+            >
+              {picking ? copy.backup.picking : copy.backup.pick}
+            </button>
+          </div>
           <textarea
             className="field__input mono backup__payload"
             id="backup-payload"
@@ -271,17 +307,29 @@ export function BackupSection({
             spellCheck={false}
             onChange={(event) => {
               setPayload(event.currentTarget.value);
+              setPickedName(null);
+              setPickFailed(false);
               setPreview(null);
               setPreviewFailed(false);
             }}
           />
         </div>
+        {pickedName && (
+          <p className="history__note" role="status">
+            {copy.backup.picked(pickedName)}
+          </p>
+        )}
+        {pickFailed && (
+          <p className="form__error" role="alert">
+            {copy.backup.pickFailed}
+          </p>
+        )}
         <div className="backup__actions">
           <button
             className="btn btn--outline"
             type="button"
             onClick={() => void checkPayload()}
-            disabled={previewing || payload.trim().length === 0}
+            disabled={previewing || picking || payload.trim().length === 0}
           >
             {previewing ? copy.backup.previewing : copy.backup.preview}
           </button>

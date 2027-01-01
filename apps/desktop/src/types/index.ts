@@ -198,6 +198,13 @@ export interface AccountImportPreview {
   entries: AccountImportEntryViewModel[];
 }
 
+/** A backup file chosen in the native open-file dialog. The path stays in
+ * Rust; only the file's name and its contents come back. */
+export interface PickedImportFile {
+  fileName: string;
+  payload: string;
+}
+
 /** Result of a history export: the file path under the app data dir. */
 export interface HistoryExportResult {
   path: string;
@@ -639,6 +646,10 @@ export interface DashboardBridge {
   exportHistory(format: "csv" | "json"): Promise<HistoryExportResult>;
   /** Writes a secret-free backup of the selected accounts. */
   exportAccountConfig(accountIds?: string[]): Promise<AccountConfigExportResult>;
+  /** Opens the native open-file dialog for a backup; `null` when the user
+   * cancels. Rejects when the chosen file cannot be read as text. The chosen
+   * path never crosses IPC — only the file's name and contents. */
+  pickImportFile(): Promise<PickedImportFile | null>;
   /** Validates a pasted backup without creating anything. */
   previewAccountImport(payload: string): Promise<AccountImportPreview>;
   /** Runs the per-endpoint diagnostics for one account. */

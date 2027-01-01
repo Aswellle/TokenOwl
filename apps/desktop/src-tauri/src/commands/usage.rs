@@ -47,15 +47,17 @@ pub fn known_sources() -> Vec<KnownSource> {
                 "时间戳".to_owned(),
                 "会话 ID".to_owned(),
                 "模型名".to_owned(),
-                "三类 Token 计数".to_owned(),
+                "Token 计数（输入、输出、缓存读；缓存写仅在记录中存在时）".to_owned(),
             ],
             never_collected: vec![
                 "提示词正文".to_owned(),
                 "回复正文".to_owned(),
                 "工作目录路径".to_owned(),
             ],
-            // The rollout format is documented but not yet verified against
-            // a real installation on the development machine.
+            // The parser was checked line by line against the public
+            // rollout format as openai/codex writes it, but Codex is not
+            // installed on the development machine: no real file has been
+            // read yet, so this stays honestly unverified.
             verified: false,
         },
     ]
@@ -585,6 +587,7 @@ mod tests {
             offset: 128,
             signature: "head".to_owned(),
             anchor: "tail".to_owned(),
+            tail_state: None,
         };
         save_cursors(&repository, "codex", std::slice::from_ref(&cursor)).expect("save");
         save_cursors(&repository, "claude-code", &[]).expect("save");

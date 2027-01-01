@@ -62,6 +62,12 @@ zeroize = "1.9.1"
 # 1.90 MSRV), maintained. The libzstd bindings would add a C build to every
 # target for a read-only need.
 ruzstd = "0.9"
+# The backup import picker: a native open-file dialog opened from Rust, so the
+# webview needs no dialog or filesystem permission and a chosen path never
+# crosses IPC — only the file's contents come back. rfd is the same backend the
+# official dialog plugin uses on desktop; 0.17 is the last line with a
+# rust-version at or below this crate's 1.90 MSRV.
+rfd = "0.17"
 
 # keyring 3 has no default backend. Without a platform feature every Entry
 # silently uses the in-memory mock store: account creation "succeeds", then the

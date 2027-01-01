@@ -5,10 +5,14 @@
 //! API key, a credential reference, account ids, metadata, headers, cookies,
 //! or keyring material. Import is a preview only — the UI then creates each
 //! entry through the normal `accounts_create` path after the user re-enters a
-//! key, so first-connect verification and LAN consent still apply.
+//! key, so first-connect verification and LAN consent still apply. The backup
+//! text reaches the UI either pasted or read from a file the user picked in
+//! a native dialog opened here; the path itself stays in this process.
 
 use super::{AppRuntime, Arc, CommandError, State, unix_seconds};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
 
 /// Version of the backup document written by [`accounts_export_config`].
 pub const ACCOUNT_EXPORT_SCHEMA_VERSION: u32 = 1;
@@ -317,6 +321,106 @@ pub fn accounts_import_preview(
     import_preview(&state, &payload)
 }
 
+/// Largest file the import picker will read. A backup of even hundreds of
+/// accounts is a few kilobytes; the bound keeps a mistaken pick — or a
+/// renamed video — from being loaded whole into memory.
+const MAX_BACKUP_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// What the picker hands back: the backup text, plus the file's name so the
+/// user can recognize their pick. The path itself never crosses IPC.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedBackupFile {
+    pub file_name: String,
+    pub payload: String,
+}
+
+/// Opens a native open-file dialog for a backup file and reads it. `None`
+/// means the user cancelled. The dialog is opened by Rust — the webview gets
+/// no dialog or filesystem permission, and only the content comes back — and
+/// starts in the app's own exports folder, where `TokenOwl`'s backups land.
+#[tauri::command]
+pub async fn accounts_import_pick_file(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Option<PickedBackupFile>, CommandError> {
+    let start = state.data_dir.join("exports");
+    // The dialog blocks until the user answers and initializes COM on its
+    // own thread, so it runs off the async runtime like the official dialog
+    // plugin does.
+    tauri::async_runtime::spawn_blocking(move || pick_backup_file(&start, &window))
+        .await
+        .map_err(|error| {
+            CommandError::InvalidInput(format!("backup file picker did not run: {error}"))
+        })?
+}
+
+fn pick_backup_file(
+    start: &Path,
+    parent: &tauri::WebviewWindow,
+) -> Result<Option<PickedBackupFile>, CommandError> {
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter("JSON 备份", &["json"])
+        .add_filter("所有文件", &["*"])
+        .set_parent(parent);
+    if start.is_dir() {
+        dialog = dialog.set_directory(start);
+    }
+    let Some(path) = dialog.pick_file() else {
+        return Ok(None);
+    };
+    let file_name = path.file_name().map_or_else(
+        || "backup".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let bytes = read_backup_file(&path)?;
+    let payload = backup_payload_from_bytes(bytes)?;
+    Ok(Some(PickedBackupFile { file_name, payload }))
+}
+
+/// Reads the chosen file whole, within [`MAX_BACKUP_FILE_BYTES`]. The user
+/// picked this path in the OS dialog, so links are followed as intended.
+fn read_backup_file(path: &Path) -> Result<Vec<u8>, CommandError> {
+    let unreadable = |error: std::io::Error| {
+        CommandError::InvalidInput(format!("backup file is unreadable: {error}"))
+    };
+    let too_large = || {
+        CommandError::InvalidInput(format!(
+            "backup file is larger than {} MB",
+            MAX_BACKUP_FILE_BYTES / (1024 * 1024)
+        ))
+    };
+    let metadata = std::fs::metadata(path).map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(CommandError::InvalidInput(
+            "the chosen path is not a file".to_owned(),
+        ));
+    }
+    if metadata.len() > MAX_BACKUP_FILE_BYTES {
+        return Err(too_large());
+    }
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    // The bound also holds on the read itself: a file that grows after the
+    // size check still loads at most one byte past the cap, never whole.
+    file.take(MAX_BACKUP_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BACKUP_FILE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// The file's text: a backup is JSON, which is UTF-8. A byte-order mark is
+/// tolerated (some editors add one); anything that is not UTF-8 is refused
+/// rather than decoded lossily into a document the preview would misparse.
+fn backup_payload_from_bytes(bytes: Vec<u8>) -> Result<String, CommandError> {
+    let text = String::from_utf8(bytes)
+        .map_err(|_| CommandError::InvalidInput("backup file is not UTF-8 text".to_owned()))?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,6 +666,58 @@ mod tests {
             view.entries[1].base_url, "https://my-relay.test/v1",
             "a gateway keeps the user URL create will use"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picked_backup_is_decoded_as_utf8_and_its_byte_order_mark_is_dropped() {
+        let mut with_bom = vec![0xef, 0xbb, 0xbf];
+        with_bom.extend_from_slice("{\"schemaVersion\":1}".as_bytes());
+        assert_eq!(
+            backup_payload_from_bytes(with_bom).expect("payload"),
+            "{\"schemaVersion\":1}"
+        );
+        assert_eq!(
+            backup_payload_from_bytes(Vec::new()).expect("payload"),
+            "",
+            "an empty file is an empty payload for the preview to reject"
+        );
+        let not_text = CommandError::InvalidInput("backup file is not UTF-8 text".to_owned());
+        assert!(
+            matches!(
+                backup_payload_from_bytes(vec![0xff, 0xfe, 0x00, 0x7b]),
+                Err(error) if error.to_string() == not_text.to_string()
+            ),
+            "a UTF-16 file is refused, not decoded lossily"
+        );
+    }
+
+    #[test]
+    fn a_picked_file_is_read_whole_only_within_the_size_cap() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "tokenowl-backup-pick-{}-{}",
+            std::process::id(),
+            nanoid::nanoid!(6)
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+
+        let small = dir.join("tokenowl-accounts-test.json");
+        std::fs::write(&small, "{}").expect("write");
+        assert_eq!(read_backup_file(&small).expect("read"), b"{}");
+
+        let oversize = dir.join("video-renamed.json");
+        let file = std::fs::File::create(&oversize).expect("create");
+        file.set_len(MAX_BACKUP_FILE_BYTES + 1).expect("size");
+        drop(file);
+        let too_big = read_backup_file(&oversize).expect_err("must refuse");
+        assert!(too_big.to_string().contains("larger than"), "{too_big}");
+
+        let folder = read_backup_file(&dir).expect_err("must refuse");
+        assert!(folder.to_string().contains("not a file"), "{folder}");
+
+        let missing = read_backup_file(&dir.join("absent.json")).expect_err("must refuse");
+        assert!(missing.to_string().contains("unreadable"), "{missing}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

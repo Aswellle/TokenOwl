@@ -2,10 +2,12 @@
 //! remote quota pipeline: opt-in, read-only scans of known directories,
 //! idempotent persistence, no upload path.
 
-use super::{AppRuntime, Arc, CommandError, State, unix_seconds};
+use super::{AppHandle, AppRuntime, Arc, CommandError, Emitter as _, State, unix_seconds};
 use crate::usage::{ScanCursor, ScanOutcome, claude_code, codex};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Settings key carrying the per-source opt-in map. Absent or malformed
 /// means everything is off — the safe default for a privacy-sensitive
@@ -80,8 +82,8 @@ pub struct LocalSourcesView {
     pub enabled: Vec<String>,
 }
 
-fn enabled_sources(state: &AppRuntime) -> Result<Vec<String>, CommandError> {
-    let repository = state.repository()?;
+pub fn enabled_local_usage_sources(runtime: &AppRuntime) -> Result<Vec<String>, CommandError> {
+    let repository = runtime.repository()?;
     Ok(match repository.get_setting(LOCAL_SOURCES_KEY)? {
         Some(serde_json::Value::Array(values)) => values
             .into_iter()
@@ -150,17 +152,20 @@ pub fn local_usage_sources_get(
 ) -> Result<LocalSourcesView, CommandError> {
     Ok(LocalSourcesView {
         sources: known_sources(),
-        enabled: enabled_sources(&state)?,
+        enabled: enabled_local_usage_sources(&state)?,
     })
 }
 
 /// Enables or disables one source. Disabling also deletes that source's
-/// stored events — "off" means the data is gone, not hidden.
+/// stored events — "off" means the data is gone, not hidden. Enabling starts
+/// a scan right away instead of making the user wait for the next background
+/// tick, or press "scan" to see anything at all.
 #[tauri::command]
 pub fn local_usage_source_set(
     source_id: String,
     enabled: bool,
     state: State<'_, Arc<AppRuntime>>,
+    app: AppHandle,
 ) -> Result<(), CommandError> {
     if !known_sources().iter().any(|source| source.id == source_id) {
         return Err(CommandError::InvalidInput(format!(
@@ -168,7 +173,7 @@ pub fn local_usage_source_set(
         )));
     }
     let repository = state.repository()?;
-    let mut enabled_ids: Vec<String> = enabled_sources(&state)?
+    let mut enabled_ids: Vec<String> = enabled_local_usage_sources(&state)?
         .into_iter()
         .filter(|id| *id != source_id)
         .collect();
@@ -183,6 +188,14 @@ pub fn local_usage_source_set(
     let value = serde_json::to_value(&enabled_ids)
         .map_err(|error| CommandError::InvalidInput(error.to_string()))?;
     repository.set_setting(LOCAL_SOURCES_KEY, &value)?;
+    if enabled {
+        spawn_scan_and_notify(
+            Arc::clone(state.inner()),
+            app,
+            Some(source_id),
+            "source enabled",
+        );
+    }
     Ok(())
 }
 
@@ -196,30 +209,138 @@ pub struct LocalScanView {
     pub errors: Vec<String>,
 }
 
+/// Settings key for the background scan cadence, in whole seconds. Absent or
+/// malformed means the default; the value is clamped to
+/// [`MIN_LOCAL_SCAN_INTERVAL`]..=[`MAX_LOCAL_SCAN_INTERVAL`] so a stray edit
+/// cannot turn the loop into a busy poll or a once-an-hour refresh.
+pub(super) const LOCAL_SCAN_INTERVAL_KEY: &str = "local_usage_scan_interval_secs";
+/// Default cadence of the background scan. Low on purpose: the sources gain
+/// at most one record per agent turn, and an incremental scan only stats the
+/// files it already read, so a tighter loop would re-read the same bytes.
+const DEFAULT_LOCAL_SCAN_INTERVAL: Duration = Duration::from_secs(20);
+/// The band a user may configure. The floor keeps the loop a light refresh,
+/// never a poll; the ceiling keeps a visible session's numbers current.
+const MIN_LOCAL_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_LOCAL_SCAN_INTERVAL: Duration = Duration::from_secs(30);
+/// Wake-up when no source is enabled: the loop then only re-reads the opt-in
+/// setting, touching no agent file.
+pub(super) const LOCAL_SCAN_IDLE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Webview event sent after a scan stored new events; the payload is the
+/// number of events stored. The panel refreshes its summary on it instead of
+/// driving scans itself, so data stays current while the window is hidden.
+pub const LOCAL_USAGE_UPDATED_EVENT: &str = "local-usage:updated";
+
+/// One local-usage scan at a time across every entrance — the background
+/// loop, the scan button, and enabling a source. Two overlapping scans of one
+/// source would read the same bytes; insertion is idempotent, but the slower
+/// scan could then persist an older cursor and make the next scan re-read a
+/// file for nothing. Callers wait for the holder instead of racing it.
+static LOCAL_SCAN_GATE: tauri::async_runtime::Mutex<()> =
+    tauri::async_runtime::Mutex::const_new(());
+
+/// The configured cadence, clamped to the allowed band; a missing or
+/// malformed value is the default, never an error.
+pub(super) fn scan_interval(runtime: &AppRuntime) -> Duration {
+    let seconds = runtime
+        .repository()
+        .ok()
+        .and_then(|repository| {
+            repository
+                .get_setting(LOCAL_SCAN_INTERVAL_KEY)
+                .ok()
+                .flatten()
+        })
+        .and_then(|value| value.as_u64());
+    seconds.map_or(DEFAULT_LOCAL_SCAN_INTERVAL, |seconds| {
+        Duration::from_secs(seconds).clamp(MIN_LOCAL_SCAN_INTERVAL, MAX_LOCAL_SCAN_INTERVAL)
+    })
+}
+
+/// How long the background loop sleeps before its next tick: the configured
+/// cadence while any source is enabled, the slower idle pace otherwise.
+pub fn next_scan_delay(runtime: &AppRuntime, enabled_sources: usize) -> Duration {
+    if enabled_sources == 0 {
+        LOCAL_SCAN_IDLE_INTERVAL
+    } else {
+        scan_interval(runtime)
+    }
+}
+
+/// Runs one scan and tells the webview when it stored new events. Fire and
+/// forget: the caller that wants the result awaits [`scan_sources`] instead.
+pub(super) fn spawn_scan_and_notify(
+    runtime: Arc<AppRuntime>,
+    app: AppHandle,
+    source_id: Option<String>,
+    trigger: &'static str,
+) {
+    tauri::async_runtime::spawn(async move {
+        let stored = match scan_sources(Arc::clone(&runtime), source_id).await {
+            Ok(views) => views.iter().map(|view| view.new_events).sum::<usize>(),
+            Err(error) => {
+                tracing::warn!(trigger, "local usage scan failed: {error}");
+                return;
+            }
+        };
+        if stored > 0 {
+            let _ = app.emit(LOCAL_USAGE_UPDATED_EVENT, stored);
+        }
+    });
+}
+
 /// Scans every enabled source (or the one named) and stores only new
 /// events. Disabled sources are never touched, whatever the caller asks.
-#[tauri::command]
-pub fn local_usage_scan(
-    state: State<'_, Arc<AppRuntime>>,
+///
+/// The file and database work runs off the main thread: a first full scan
+/// reads every session file, and as a synchronous command that froze the UI
+/// thread for as long as the scan took.
+pub async fn scan_sources(
+    runtime: Arc<AppRuntime>,
     source_id: Option<String>,
+) -> Result<Vec<LocalScanView>, CommandError> {
+    scan_sources_in(runtime, source_id, dirs_home()).await
+}
+
+/// [`scan_sources`] with the home directory given explicitly. Tests go
+/// through here so they never resolve the machine's real agent directories.
+pub(super) async fn scan_sources_in(
+    runtime: Arc<AppRuntime>,
+    source_id: Option<String>,
+    home: PathBuf,
+) -> Result<Vec<LocalScanView>, CommandError> {
+    let _turn = LOCAL_SCAN_GATE.lock().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_sources_blocking(&runtime, source_id.as_deref(), &home)
+    })
+    .await
+    .map_err(|error| CommandError::InvalidInput(format!("local usage scan did not run: {error}")))?
+}
+
+/// [`scan_sources`] without the thread hop, with the home directory given
+/// explicitly so tests never depend on the machine's own agent directories.
+pub(super) fn scan_sources_blocking(
+    runtime: &AppRuntime,
+    source_id: Option<&str>,
+    home: &Path,
 ) -> Result<Vec<LocalScanView>, CommandError> {
     let enabled: Vec<String> = match source_id {
         Some(id) => {
-            let enabled = enabled_sources(&state)?;
-            if !enabled.contains(&id) {
+            let enabled = enabled_local_usage_sources(runtime)?;
+            if !enabled.contains(&id.to_owned()) {
                 return Err(CommandError::InvalidInput(format!(
                     "local usage source `{id}` is not enabled"
                 )));
             }
-            vec![id]
+            vec![id.to_owned()]
         }
-        None => enabled_sources(&state)?,
+        None => enabled_local_usage_sources(runtime)?,
     };
-    let repository = state.repository()?;
+    let repository = runtime.repository()?;
     let cursors = load_cursors(&repository)?;
     let mut views = Vec::with_capacity(enabled.len());
     for id in enabled {
-        let outcome = scan_source(&id, cursors.get(&id).map_or(&[][..], Vec::as_slice));
+        let outcome = scan_source(&id, home, cursors.get(&id).map_or(&[][..], Vec::as_slice));
         let new_events =
             repository.insert_local_usage_events(&id, &outcome.events, unix_seconds())?;
         // Persist the cursor only after the events it produced are durable;
@@ -237,14 +358,22 @@ pub fn local_usage_scan(
     Ok(views)
 }
 
+/// Manual scan from the panel's button.
+#[tauri::command]
+pub async fn local_usage_scan(
+    state: State<'_, Arc<AppRuntime>>,
+    source_id: Option<String>,
+) -> Result<Vec<LocalScanView>, CommandError> {
+    scan_sources(Arc::clone(state.inner()), source_id).await
+}
+
 /// Dispatch to the one parser a source id names. Unknown ids cannot happen
 /// through the command path (validated above); this is still exhaustive
 /// rather than stringly-typed.
-fn scan_source(source_id: &str, cursors: &[ScanCursor]) -> ScanOutcome {
-    let home = dirs_home();
+fn scan_source(source_id: &str, home: &Path, cursors: &[ScanCursor]) -> ScanOutcome {
     match source_id {
-        claude_code::SOURCE_ID => claude_code::scan(&home, cursors),
-        codex::SOURCE_ID => codex::scan(&home, cursors),
+        claude_code::SOURCE_ID => claude_code::scan(home, cursors),
+        codex::SOURCE_ID => codex::scan(home, cursors),
         other => ScanOutcome {
             source_id: other.to_owned(),
             scanned_files: 0,
@@ -262,16 +391,16 @@ fn scan_source(source_id: &str, cursors: &[ScanCursor]) -> ScanOutcome {
 /// can point the read-only scanners at a disposable tree. Release builds
 /// ignore it. (Changing `USERPROFILE` instead would also move `WebView2`'s
 /// environment and was observed to disable its CDP endpoint.)
-fn dirs_home() -> std::path::PathBuf {
+fn dirs_home() -> PathBuf {
     if cfg!(debug_assertions)
         && let Some(value) = std::env::var_os("TOKENOWL_TEST_HOME")
         && !value.is_empty()
     {
-        return std::path::PathBuf::from(value);
+        return PathBuf::from(value);
     }
     match std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        Some(home) => std::path::PathBuf::from(home),
-        None => std::path::PathBuf::from("."),
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from("."),
     }
 }
 
@@ -512,5 +641,170 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    const CLAUDE_USAGE_LINE: &str = r#"{"type":"assistant","sessionId":"s-1","message":{"id":"msg_01","model":"m","role":"assistant","usage":{"input_tokens":320,"cache_creation_input_tokens":5,"cache_read_input_tokens":38,"output_tokens":11}},"uuid":"u-abc","timestamp":"2026-10-18T18:41:37.650Z"}"#;
+    const CODEX_USAGE_LINE: &str = r#"{"timestamp":"2026-11-10T09:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":300,"output_tokens":450},"total_token_usage":{"input_tokens":1200,"cached_input_tokens":300,"output_tokens":450}}}}"#;
+
+    /// A disposable runtime plus a disposable home with one usage record in
+    /// each known source directory, so a test can prove which sources a scan
+    /// touched.
+    struct Fixture {
+        home: std::path::PathBuf,
+        database: std::path::PathBuf,
+        runtime: Arc<AppRuntime>,
+    }
+
+    impl Fixture {
+        fn new(name: &str, enabled: &[&str]) -> Self {
+            let unique = format!("{}-{}", std::process::id(), nanoid::nanoid!(6));
+            let home = std::env::temp_dir().join(format!("tokenowl-usage-home-{name}-{unique}"));
+            let project = claude_code::source_directory(&home).join("D--AI-TokenOwl");
+            std::fs::create_dir_all(&project).expect("project dir");
+            std::fs::write(
+                project.join("session-1.jsonl"),
+                format!("{CLAUDE_USAGE_LINE}\n"),
+            )
+            .expect("claude session");
+            let day = codex::source_directory(&home)
+                .join("2026")
+                .join("11")
+                .join("10");
+            std::fs::create_dir_all(&day).expect("codex day dir");
+            std::fs::write(
+                day.join("rollout-abc.jsonl"),
+                format!("{CODEX_USAGE_LINE}\n"),
+            )
+            .expect("codex session");
+
+            let database =
+                std::env::temp_dir().join(format!("tokenowl-usage-{name}-{unique}.sqlite3"));
+            let runtime = Arc::new(AppRuntime::new(&database).expect("runtime"));
+            runtime
+                .repository()
+                .expect("database")
+                .set_setting(LOCAL_SOURCES_KEY, &serde_json::json!(enabled))
+                .expect("enable sources");
+            Self {
+                home,
+                database,
+                runtime,
+            }
+        }
+
+        fn counts(&self) -> Vec<(String, i64)> {
+            self.runtime
+                .repository()
+                .expect("database")
+                .local_usage_counts()
+                .expect("counts")
+        }
+
+        fn cursors(&self) -> BTreeMap<String, Vec<ScanCursor>> {
+            load_cursors(&self.runtime.repository().expect("database")).expect("cursors")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.home);
+            let _ = std::fs::remove_file(&self.database);
+        }
+    }
+
+    /// Disabling a source must stop every path from reading it: the shared
+    /// scan, the background loop, and a caller that names it explicitly.
+    #[test]
+    fn a_disabled_source_is_never_scanned_by_any_path() {
+        let fixture = Fixture::new("disabled", &["claude-code"]);
+
+        let views = scan_sources_blocking(&fixture.runtime, None, &fixture.home).expect("scan");
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.source_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["claude-code"],
+            "only the enabled source was scanned"
+        );
+        assert_eq!(views[0].new_events, 1);
+        assert_eq!(fixture.counts(), vec![("claude-code".to_owned(), 1)]);
+        assert!(
+            !fixture.cursors().contains_key("codex"),
+            "no cursor is persisted for a source that was never read"
+        );
+
+        let named = scan_sources_blocking(&fixture.runtime, Some("codex"), &fixture.home);
+        assert!(
+            matches!(&named, Err(CommandError::InvalidInput(message)) if message.contains("not enabled")),
+            "naming a disabled source is refused, got {named:?}"
+        );
+        assert_eq!(fixture.counts(), vec![("claude-code".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn scan_cadence_is_clamped_to_the_light_refresh_band() {
+        let fixture = Fixture::new("cadence", &["claude-code"]);
+        let repository = fixture.runtime.repository().expect("database");
+        assert_eq!(scan_interval(&fixture.runtime), Duration::from_secs(20));
+
+        for (stored, expected) in [(5u64, 10u64), (25, 25), (120, 30)] {
+            repository
+                .set_setting(LOCAL_SCAN_INTERVAL_KEY, &serde_json::json!(stored))
+                .expect("set cadence");
+            assert_eq!(
+                scan_interval(&fixture.runtime),
+                Duration::from_secs(expected),
+                "a stored {stored} settles on {expected}s"
+            );
+        }
+        repository
+            .set_setting(LOCAL_SCAN_INTERVAL_KEY, &serde_json::json!("whenever"))
+            .expect("set cadence");
+        assert_eq!(
+            scan_interval(&fixture.runtime),
+            Duration::from_secs(20),
+            "a malformed value is the default, never an error"
+        );
+
+        assert_eq!(
+            next_scan_delay(&fixture.runtime, 1),
+            Duration::from_secs(20),
+            "an enabled source keeps the configured cadence"
+        );
+        assert_eq!(
+            next_scan_delay(&fixture.runtime, 0),
+            LOCAL_SCAN_IDLE_INTERVAL,
+            "with nothing enabled the loop only re-reads the opt-in setting"
+        );
+    }
+
+    /// The scan button, the background loop, and enabling a source all share
+    /// one gate: concurrent scans of the same source store each event once
+    /// instead of reading the same bytes twice and racing their cursors.
+    #[test]
+    fn concurrent_scans_are_serialized_and_store_each_event_once() {
+        let fixture = Fixture::new("serialized", &["claude-code", "codex"]);
+        let (first, second) = tauri::async_runtime::block_on(async {
+            tokio::join!(
+                scan_sources_in(Arc::clone(&fixture.runtime), None, fixture.home.clone(),),
+                scan_sources_in(Arc::clone(&fixture.runtime), None, fixture.home.clone(),),
+            )
+        });
+        let first = first.expect("first scan");
+        let second = second.expect("second scan");
+        let stored: usize = [&first, &second]
+            .iter()
+            .flat_map(|views| views.iter().map(|view| view.new_events))
+            .sum();
+        assert_eq!(
+            stored, 2,
+            "each of the two records is stored exactly once across both scans: {first:?} / {second:?}"
+        );
+        assert_eq!(
+            fixture.counts(),
+            vec![("claude-code".to_owned(), 1), ("codex".to_owned(), 1)]
+        );
+        assert_eq!(fixture.cursors().len(), 2, "one cursor set per source");
     }
 }

@@ -1303,6 +1303,49 @@ fn start_background_tasks(app: &AppHandle) {
     });
 }
 
+/// Keeps the opt-in local-agent usage sources current without a window
+/// driving them. The loop scans at a low, configurable cadence
+/// (`commands::scan_interval`) whether or not the dashboard is visible, so
+/// the numbers are current the moment a window opens; before it existed the
+/// panel polled the scan command every 20 s only while it was on screen.
+/// Only enabled sources are read — with none enabled the loop idles and
+/// touches no agent file — and new records reach the webview as
+/// `local-usage:updated`. The scan itself runs off the main thread inside
+/// `commands::scan_sources`.
+fn start_local_usage_task(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let Some(runtime) = handle
+                .try_state::<Arc<commands::AppRuntime>>()
+                .map(|runtime| Arc::clone(runtime.inner()))
+            else {
+                break;
+            };
+            let enabled = match commands::enabled_local_usage_sources(&runtime) {
+                Ok(enabled) => enabled,
+                Err(error) => {
+                    tracing::warn!("local usage opt-in state unreadable: {error}");
+                    Vec::new()
+                }
+            };
+            let mut stored = 0usize;
+            if !enabled.is_empty() {
+                match commands::scan_sources(Arc::clone(&runtime), None).await {
+                    Ok(views) => stored = views.iter().map(|view| view.new_events).sum(),
+                    Err(error) => {
+                        tracing::warn!("background local usage scan failed: {error}");
+                    }
+                }
+            }
+            if stored > 0 {
+                let _ = handle.emit(commands::LOCAL_USAGE_UPDATED_EVENT, stored);
+            }
+            tokio::time::sleep(commands::next_scan_delay(&runtime, enabled.len())).await;
+        }
+    });
+}
+
 /// How long after startup the first release probe waits, and how often a
 /// running release build re-probes afterwards.
 ///
@@ -1488,6 +1531,7 @@ pub fn run() {
             setup_tray(app)?;
             setup_shortcuts(app.handle());
             start_background_tasks(app.handle());
+            start_local_usage_task(app.handle());
             start_updater_task(app.handle());
             start_drill_hooks(app.handle());
             Ok(())

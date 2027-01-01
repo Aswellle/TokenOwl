@@ -320,6 +320,160 @@ pub(crate) fn scan_jsonl_file_capped(
     Some(outcome.cursors.len() - 1)
 }
 
+/// Largest zstd window a compressed source may declare. Codex's rollouts
+/// declare a few megabytes at most; the bound keeps a crafted frame from
+/// making the decoder reserve its default 128 MiB.
+const MAX_ZSTD_WINDOW_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Scans a zstd-compressed JSONL file: the same line discipline as
+/// [`scan_jsonl_file`], over the decompressed bytes. The compressed file must
+/// stay under [`MAX_FILE_BYTES`] and the decompressed content under the same
+/// cap, so a file cannot inflate without limit through the decoder. The
+/// cursor records the compressed file, so an unchanged file is recognized on
+/// the next scan without decoding it again.
+pub(crate) fn scan_zstd_jsonl_file(
+    file: &Path,
+    outcome: &mut ScanOutcome,
+    on_line: impl FnMut(&str, u64),
+) -> Option<usize> {
+    scan_zstd_jsonl_file_capped(file, outcome, MAX_FILE_BYTES, on_line)
+}
+
+fn scan_zstd_jsonl_file_capped(
+    file: &Path,
+    outcome: &mut ScanOutcome,
+    max_decompressed_bytes: u64,
+    mut on_line: impl FnMut(&str, u64),
+) -> Option<usize> {
+    let label = file_label(file);
+    let Ok(metadata) = std::fs::symlink_metadata(file) else {
+        return None;
+    };
+    if !metadata.is_file() {
+        outcome.skipped.push(format!("{label}: not a regular file"));
+        return None;
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        outcome
+            .skipped
+            .push(format!("{label}: file exceeds the size cap"));
+        return None;
+    }
+    let Ok(handle) = std::fs::File::open(file) else {
+        outcome.errors.push(format!("{label}: file is unreadable"));
+        return None;
+    };
+    let mut source = std::io::BufReader::new(handle);
+    let Ok(frames) = ZstdFrames::new(&mut source) else {
+        outcome
+            .errors
+            .push(format!("{label}: compressed file is not a zstd stream"));
+        return None;
+    };
+    let mut buffered = std::io::BufReader::new(frames);
+    let mut reader = (&mut buffered).take(max_decompressed_bytes);
+    let mut buffer = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let Ok((total, complete, truncated)) = read_bounded_line(&mut reader, &mut buffer) else {
+            outcome.errors.push(format!("{label}: read failed"));
+            break;
+        };
+        if total == 0 {
+            break;
+        }
+        if !complete {
+            // A compressed file is complete on disk, so a trailing line
+            // without its newline means the file was cut short.
+            outcome
+                .skipped
+                .push(format!("{label}: trailing record is incomplete"));
+            break;
+        }
+        let line_start = offset;
+        offset += u64::try_from(total).unwrap_or(u64::MAX);
+        if truncated {
+            outcome
+                .skipped
+                .push(format!("{label}: line exceeds the size cap"));
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buffer);
+        let text = text.trim_end_matches(['\n', '\r']);
+        if !text.is_empty() {
+            on_line(text, line_start);
+        }
+    }
+    if reader.limit() == 0 {
+        outcome.skipped.push(format!(
+            "{label}: decompressed content exceeds the size cap"
+        ));
+    }
+    let cursor = cursor_after_scan(file, metadata.len())?;
+    outcome.cursors.push(cursor);
+    outcome.scanned_files += 1;
+    Some(outcome.cursors.len() - 1)
+}
+
+/// A zstd stream read frame by frame. `FrameDecoder` decodes one frame at a
+/// time, so each finished frame is followed by an attempt to start the next;
+/// an empty or undecodable tail ends the stream once at least one frame has
+/// been read, while a file that is not a zstd stream at all is an error.
+struct ZstdFrames<'a, R: std::io::Read> {
+    source: &'a mut R,
+    decoder: ruzstd::decoding::FrameDecoder,
+    frames: usize,
+}
+
+impl<'a, R: std::io::Read> ZstdFrames<'a, R> {
+    fn new(source: &'a mut R) -> std::io::Result<Self> {
+        let mut decoder = ruzstd::decoding::FrameDecoder::new();
+        decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
+        let mut frames = Self {
+            source,
+            decoder,
+            frames: 0,
+        };
+        frames.start_frame()?;
+        Ok(frames)
+    }
+
+    /// Starts the next frame; `Ok(false)` once the stream has no more.
+    fn start_frame(&mut self) -> std::io::Result<bool> {
+        match self.decoder.init(&mut *self.source) {
+            Ok(()) => {
+                self.frames += 1;
+                Ok(true)
+            }
+            Err(error) if self.frames == 0 => Err(std::io::Error::other(error)),
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for ZstdFrames<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.decoder.can_collect() > 0 {
+                return self.decoder.read(buf);
+            }
+            if self.decoder.is_finished() {
+                return if self.start_frame()? {
+                    continue;
+                } else {
+                    Ok(0)
+                };
+            }
+            self.decoder
+                .decode_blocks(
+                    &mut *self.source,
+                    ruzstd::decoding::BlockDecodingStrategy::UptoBlocks(1),
+                )
+                .map_err(std::io::Error::other)?;
+        }
+    }
+}
+
 /// A file name safe to show in UI skip/error summaries. Absolute paths never
 /// leave the scanner: the source contract promises the user's directory
 /// layout is not collected.
@@ -443,6 +597,115 @@ mod tests {
         assert_eq!(outcome.skipped.len(), 1);
         assert!(outcome.skipped[0].contains("line exceeds the size cap"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A zstd stream as a real tool writes it (generated with the reference
+    /// library at level 3) and its plain twin, so the compressed scan can be
+    /// checked against the plain one line for line.
+    const ZSTD_FIXTURE: &[u8] =
+        include_bytes!("../../tests/fixtures/codex/rollout-compressed.jsonl.zst");
+    const PLAIN_FIXTURE: &str = include_str!("../../tests/fixtures/codex/rollout-compressed.jsonl");
+
+    fn outcome() -> ScanOutcome {
+        ScanOutcome {
+            source_id: "test".to_owned(),
+            scanned_files: 0,
+            events: Vec::new(),
+            cursors: Vec::new(),
+            skipped: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "tokenowl-zstd-{name}-{}-{}",
+            std::process::id(),
+            nanoid::nanoid!(6)
+        ))
+    }
+
+    #[test]
+    fn a_zstd_file_scans_to_the_same_lines_as_its_plain_twin() {
+        let dir = temp_dir("twin");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let compressed = dir.join("rollout.jsonl.zst");
+        std::fs::write(&compressed, ZSTD_FIXTURE).expect("write zst");
+
+        let mut lines = Vec::new();
+        let mut outcome = outcome();
+        let index = scan_zstd_jsonl_file(&compressed, &mut outcome, |line, offset| {
+            lines.push((line.to_owned(), offset));
+        });
+        assert_eq!(index, Some(0), "exactly one cursor was pushed");
+        assert_eq!(outcome.scanned_files, 1);
+        assert_eq!(outcome.errors, Vec::<String>::new());
+        assert_eq!(outcome.skipped, Vec::<String>::new());
+        let plain: Vec<&str> = PLAIN_FIXTURE.lines().collect();
+        let plain_len = PLAIN_FIXTURE.len() as u64;
+        assert_eq!(lines.len(), plain.len(), "every decompressed line parses");
+        for ((line, offset), expected) in lines.iter().zip(plain) {
+            assert_eq!(line, expected);
+            assert!(*offset < plain_len, "offsets count decompressed bytes");
+        }
+        // The cursor describes the compressed file on disk, not the content
+        // it inflated to.
+        assert_eq!(
+            outcome.cursors[0].offset,
+            u64::try_from(ZSTD_FIXTURE.len()).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The decompressed cap is a safety bound: content that inflates past it
+    /// is cut off and reported, while the lines before the cut still parse.
+    #[test]
+    fn a_zstd_file_inflating_past_the_cap_is_cut_off_and_reported() {
+        let dir = temp_dir("cap");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let compressed = dir.join("rollout.jsonl.zst");
+        std::fs::write(&compressed, ZSTD_FIXTURE).expect("write zst");
+        let plain_len = PLAIN_FIXTURE.len() as u64;
+        assert!(plain_len > 1_000, "the fixture is large enough to cut");
+
+        let mut lines = Vec::new();
+        let mut outcome = outcome();
+        scan_zstd_jsonl_file_capped(&compressed, &mut outcome, 1_000, |line, _offset| {
+            lines.push(line.to_owned());
+        });
+        assert!(
+            !lines.is_empty() && lines.len() < PLAIN_FIXTURE.lines().count(),
+            "only the lines before the cut parse, got {}",
+            lines.len()
+        );
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .any(|reason| reason.contains("decompressed content exceeds the size cap")),
+            "got {:?}",
+            outcome.skipped
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_zstd_stream_is_reported_not_parsed() {
+        let dir = temp_dir("invalid");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let not_zstd = dir.join("rollout.jsonl.zst");
+        std::fs::write(&not_zstd, "{\"type\":\"session_meta\"}\n").expect("write");
+
+        let mut outcome = outcome();
+        let index = scan_zstd_jsonl_file(&not_zstd, &mut outcome, |_, _| {
+            panic!("a non-zstd file must never be parsed")
+        });
+        assert_eq!(index, None);
+        assert_eq!(outcome.scanned_files, 0);
+        assert_eq!(outcome.cursors, Vec::new());
+        assert_eq!(outcome.errors.len(), 1);
+        assert!(outcome.errors[0].contains("not a zstd stream"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

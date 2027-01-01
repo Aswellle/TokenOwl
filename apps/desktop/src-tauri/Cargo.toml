@@ -56,6 +56,12 @@ jsonc-parser = { version = "0.34", features = ["serde"] }
 chrono = "0.4"
 tauri-plugin-global-shortcut = "2"
 zeroize = "1.9.1"
+# Codex compresses rollouts older than a week in place to `.jsonl.zst`, and the
+# local usage source reads them. ruzstd is a pure-Rust *decoder*: no C toolchain
+# or build script on any target, MIT, rust-version 1.87 (below this crate's
+# 1.90 MSRV), maintained. The libzstd bindings would add a C build to every
+# target for a read-only need.
+ruzstd = "0.9"
 
 # keyring 3 has no default backend. Without a platform feature every Entry
 # silently uses the in-memory mock store: account creation "succeeds", then the

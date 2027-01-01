@@ -14,8 +14,9 @@ use crate::domain::provider::{ProviderError, ProviderErrorKind, ProviderRegion, 
 use reqwest::header::HeaderMap;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod system_proxy;
 
@@ -52,8 +53,10 @@ pub enum ProxyRoute {
     /// Connect straight to the provider.
     #[default]
     Direct,
-    /// Whatever the operating system is configured to use (Windows Internet
-    /// Settings, or the environment on other platforms).
+    /// Whatever the operating system is configured to use. On Windows the
+    /// application resolves that itself (environment, setup script, manual
+    /// proxy) and follows its changes; elsewhere it is the environment as the
+    /// HTTP library reads it.
     System,
     /// The explicit proxy URL the user stored.
     Custom,
@@ -98,12 +101,21 @@ impl ProxyRouting {
 }
 
 /// Live proxy policy shared by every adapter. The transport reads it per
-/// request, so changing a proxy setting applies without restarting the app
-/// and without rebuilding any client.
+/// request, so changing a proxy setting applies without restarting the app.
+/// No client is rebuilt for a routing or custom-URL change; the system
+/// client alone is rebuilt, and only when the system proxy resolves
+/// differently (see [`HttpClient::system_client`]).
 #[derive(Debug)]
 pub struct ProxyState {
     routing: RwLock<ProxyRouting>,
     custom_url: RwLock<Option<String>>,
+    /// What the system proxy resolved to. `None` means a direct system route
+    /// where the application resolves it (Windows); elsewhere the slot stays
+    /// empty and the HTTP library's platform detection remains in charge.
+    system: RwLock<Option<Arc<SystemProxy>>>,
+    system_view: RwLock<SystemProxyView>,
+    /// Set once a resolution has been recorded in this process.
+    first_resolution: AtomicBool,
 }
 
 impl ProxyState {
@@ -111,7 +123,66 @@ impl ProxyState {
         Self {
             routing: RwLock::new(routing),
             custom_url: RwLock::new(custom_url),
+            system: RwLock::new(None),
+            system_view: RwLock::new(SystemProxyView::inactive(None, None)),
+            first_resolution: AtomicBool::new(false),
         }
+    }
+
+    /// The system proxy the system route uses right now.
+    pub fn system(&self) -> Option<Arc<SystemProxy>> {
+        self.system
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone))
+    }
+
+    /// Waits, at most `timeout`, for this process's first resolution of the
+    /// system proxy, so a caller about to send requests does not race it.
+    /// Returns whether a resolution landed in time.
+    pub async fn wait_for_first_resolution(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.first_resolution.load(Ordering::Acquire) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
+    /// The settings page's view of the system proxy.
+    pub fn system_view(&self) -> SystemProxyView {
+        self.system_view.read().map_or_else(
+            |_| SystemProxyView::inactive(None, None),
+            |guard| guard.clone(),
+        )
+    }
+
+    /// Records a fresh resolution of the system proxy. Returns whether it
+    /// differs from the previous one, in which case the system route changes
+    /// with the very next request built on this state.
+    pub fn set_system(&self, resolution: Resolution) -> bool {
+        let mut view = resolution.view();
+        // Recording a resolution is what makes this state describe the
+        // system route, wherever the transport then takes it.
+        view.resolved = true;
+        let changed = match (self.system.read(), self.system_view.read()) {
+            (Ok(current), Ok(current_view)) => {
+                current.as_ref().map(Arc::as_ref) != resolution.proxy.as_ref()
+                    || *current_view != view
+            }
+            // A poisoned lock hides the previous answer; report a change.
+            _ => true,
+        };
+        if let Ok(mut guard) = self.system.write() {
+            *guard = resolution.proxy.map(Arc::new);
+        }
+        if let Ok(mut guard) = self.system_view.write() {
+            *guard = view;
+        }
+        self.first_resolution.store(true, Ordering::Release);
+        changed
     }
 
     /// A poisoned lock degrades to the safe policy (direct transport)
@@ -187,16 +258,52 @@ impl HttpClientConfig {
     }
 }
 
+/// The system client and the system proxy it was built for.
+#[derive(Debug)]
+struct SystemSlot {
+    snapshot: Option<Arc<SystemProxy>>,
+    client: Arc<Client>,
+}
+
 /// Unified HTTP client with security and retry policies. `Clone` is cheap
-/// (the underlying connection pool is shared); `Debug` leaks nothing — the
-/// config holds no secrets and `reqwest::Client`'s own Debug is opaque.
-#[derive(Clone, Debug)]
+/// (the underlying connection pools are shared); `Debug` leaks nothing — the
+/// config holds no secrets, `reqwest::Client`'s own Debug is opaque, and a
+/// resolved system proxy prints its endpoints without userinfo.
+#[derive(Debug)]
 pub struct HttpClient {
-    direct: Client,
-    system: Client,
-    custom: Client,
+    direct: Arc<Client>,
+    /// Rebuilt whenever the resolved system proxy changes, so connections
+    /// pooled through the previous proxy are never reused.
+    system: RwLock<SystemSlot>,
+    custom: Arc<Client>,
     config: HttpClientConfig,
     state: Arc<ProxyState>,
+}
+
+impl Clone for HttpClient {
+    /// Shares every pool and the live policy; only the rebuild lock is
+    /// private to the copy.
+    fn clone(&self) -> Self {
+        let system = self.system.read().ok().map(|slot| SystemSlot {
+            snapshot: slot.snapshot.clone(),
+            client: Arc::clone(&slot.client),
+        });
+        let system = RwLock::new(system.unwrap_or_else(|| {
+            // A panic left the lock poisoned: start the copy from the proxy
+            // resolved right now rather than from an unknown one.
+            let snapshot = self.state.system();
+            let client = build_system_client(&self.config, snapshot.as_deref())
+                .map_or_else(|_| Arc::clone(&self.direct), Arc::new);
+            SystemSlot { snapshot, client }
+        }));
+        Self {
+            direct: Arc::clone(&self.direct),
+            system,
+            custom: Arc::clone(&self.custom),
+            config: self.config.clone(),
+            state: Arc::clone(&self.state),
+        }
+    }
 }
 
 /// One request's transport, bound to the client its route resolved to.
@@ -205,7 +312,7 @@ pub struct HttpClient {
 /// view with [`HttpClient::route`], which keeps the proxy decision in one
 /// place and reads the live policy at call time.
 pub struct RouteClient<'a> {
-    client: &'a Client,
+    client: Arc<Client>,
     config: &'a HttpClientConfig,
 }
 
@@ -217,6 +324,34 @@ fn base_builder(config: &HttpClientConfig) -> reqwest::ClientBuilder {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     builder
+}
+
+/// The client behind [`ProxyRoute::System`]. With a resolved proxy every
+/// decision goes through [`SystemProxy::intercept`]. Without one the route is
+/// direct on Windows, where this process resolves the system proxy itself;
+/// elsewhere the slot stays empty and the HTTP library's own platform
+/// detection stays in charge.
+fn build_system_client(
+    config: &HttpClientConfig,
+    snapshot: Option<&SystemProxy>,
+) -> Result<Client, ProviderError> {
+    let Some(snapshot) = snapshot else {
+        let builder = base_builder(config);
+        return if cfg!(windows) {
+            builder.no_proxy()
+        } else {
+            builder
+        }
+        .build()
+        .map_err(build_error);
+    };
+    let snapshot = Arc::new(snapshot.clone());
+    base_builder(config)
+        .proxy(reqwest::Proxy::custom(move |url: &reqwest::Url| {
+            snapshot.intercept(url)
+        }))
+        .build()
+        .map_err(build_error)
 }
 
 fn build_error(error: reqwest::Error) -> ProviderError {
@@ -254,24 +389,32 @@ impl HttpClient {
         };
 
         // Three pools, one per departure route. `Direct` explicitly opts out
-        // of every ambient proxy; `System` keeps reqwest's platform
-        // detection (Windows Internet Settings, environment elsewhere); and
+        // of every ambient proxy; `System` follows the system proxy as
+        // `system_proxy` resolved it (and rebuilds when that changes); and
         // `Custom` resolves the stored URL per request so a changed proxy
         // takes effect immediately.
-        let direct = base_builder(&config)
-            .no_proxy()
-            .build()
-            .map_err(build_error)?;
-        let system = base_builder(&config).build().map_err(build_error)?;
+        let direct = Arc::new(
+            base_builder(&config)
+                .no_proxy()
+                .build()
+                .map_err(build_error)?,
+        );
+        let snapshot = state.system();
+        let system = RwLock::new(SystemSlot {
+            snapshot: snapshot.clone(),
+            client: Arc::new(build_system_client(&config, snapshot.as_deref())?),
+        });
         let custom_state = Arc::clone(&state);
-        let custom = base_builder(&config)
-            .proxy(reqwest::Proxy::custom(move |_url: &reqwest::Url| {
-                custom_state
-                    .custom_url()
-                    .and_then(|url| reqwest::Url::parse(&url).ok())
-            }))
-            .build()
-            .map_err(build_error)?;
+        let custom = Arc::new(
+            base_builder(&config)
+                .proxy(reqwest::Proxy::custom(move |_url: &reqwest::Url| {
+                    custom_state
+                        .custom_url()
+                        .and_then(|url| reqwest::Url::parse(&url).ok())
+                }))
+                .build()
+                .map_err(build_error)?,
+        );
 
         Ok(Self {
             direct,
@@ -300,9 +443,9 @@ impl HttpClient {
     /// Transport for a provider in `region`, chosen from the live policy.
     pub fn route(&self, region: &ProviderRegion) -> RouteClient<'_> {
         let client = match self.state.route_for(region) {
-            ProxyRoute::Direct => &self.direct,
-            ProxyRoute::System => &self.system,
-            ProxyRoute::Custom => &self.custom,
+            ProxyRoute::Direct => Arc::clone(&self.direct),
+            ProxyRoute::System => self.system_client(),
+            ProxyRoute::Custom => Arc::clone(&self.custom),
         };
         RouteClient {
             client,
@@ -310,11 +453,35 @@ impl HttpClient {
         }
     }
 
+    /// The system client for the proxy resolved right now, rebuilt first when
+    /// that resolution changed since the client was built. A client that
+    /// cannot be rebuilt keeps serving the previous resolution rather than
+    /// failing the request.
+    fn system_client(&self) -> Arc<Client> {
+        let snapshot = self.state.system();
+        if let Ok(slot) = self.system.read()
+            && slot.snapshot == snapshot
+        {
+            return Arc::clone(&slot.client);
+        }
+        if let Ok(mut slot) = self.system.write()
+            && slot.snapshot != snapshot
+            && let Ok(client) = build_system_client(&self.config, snapshot.as_deref())
+        {
+            slot.snapshot = snapshot;
+            slot.client = Arc::new(client);
+        }
+        self.system.read().map_or_else(
+            |_| Arc::clone(&self.direct),
+            |slot| Arc::clone(&slot.client),
+        )
+    }
+
     /// Direct transport, for callers with no provider region (transport
     /// checks and tests).
     pub fn direct(&self) -> RouteClient<'_> {
         RouteClient {
-            client: &self.direct,
+            client: Arc::clone(&self.direct),
             config: &self.config,
         }
     }

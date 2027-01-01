@@ -1302,10 +1302,10 @@ fn start_background_tasks(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         // The first refresh may already need the system proxy, and a request
         // sent before its first resolution would go direct and fail. Give
-        // that resolution a moment instead of racing it.
-        if cfg!(windows)
-            && let Some(runtime) = handle.try_state::<Arc<commands::AppRuntime>>()
-        {
+        // that resolution a moment instead of racing it. Only Windows
+        // resolves the system proxy here.
+        #[cfg(windows)]
+        if let Some(runtime) = handle.try_state::<Arc<commands::AppRuntime>>() {
             runtime
                 .proxy_state
                 .wait_for_first_resolution(FIRST_RESOLUTION_WAIT)
@@ -1578,6 +1578,8 @@ pub fn run() {
             }
             setup_tray(app)?;
             setup_shortcuts(app.handle());
+            // Keeps the system proxy current where the app resolves it.
+            #[cfg(windows)]
             start_system_proxy_task(app.handle());
             start_background_tasks(app.handle());
             start_local_usage_task(app.handle());

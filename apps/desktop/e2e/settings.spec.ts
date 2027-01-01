@@ -385,6 +385,25 @@ test.describe("account configuration backup", () => {
     await page.getByRole("button", { name: "输入密钥并添加" }).click();
     await expect(page.getByText("已添加，连接验证成功。")).toBeVisible();
   });
+
+  test("loads a backup through the file picker and previews it in one step", async ({
+    page,
+  }) => {
+    await openSettings(page);
+    const pick = page.getByRole("button", { name: "选择文件…" });
+    await pick.scrollIntoViewIfNeeded();
+    await pick.click();
+
+    const payload = page.getByLabel("备份文件内容（JSON）");
+    const pickedNote = page.getByRole("status").filter({ hasText: /^已读取 tokenowl-accounts-/ });
+    await expect(pickedNote).toBeVisible();
+    await expect(payload).toHaveValue(/"schemaVersion":1/);
+    // The picked file is previewed without a second click on the validate button.
+    await expect(page.getByText(/备份格式版本 1 · 1 个账户/)).toBeVisible();
+    await page.getByLabel("Imported 的 API 密钥").fill("sk-mock-picked");
+    await page.getByRole("button", { name: "输入密钥并添加" }).click();
+    await expect(page.getByText("已添加，连接验证成功。")).toBeVisible();
+  });
 });
 
 test.describe("local diagnostics", () => {

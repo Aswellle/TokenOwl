@@ -89,9 +89,20 @@ function listenedEvents(source: string): string[] {
 }
 
 function emittedEvents(source: string): string[] {
+  // An event may be emitted through a `pub const NAME: &str = "…"` constant
+  // (the single source of truth when the emitter and the docs share it), so
+  // resolve constant names before matching the `.emit(...)` call sites.
+  const constants = new Map<string, string>();
+  for (const match of source.matchAll(
+    /const\s+([A-Z][A-Z0-9_]+)\s*:\s*&str\s*=\s*"([a-z0-9:_-]+)"/g,
+  )) {
+    constants.set(match[1], match[2]);
+  }
   return Array.from(
-    source.matchAll(/\.emit(?:_to|_filter)?\(\s*"([a-z0-9:_-]+)"/g),
-    (match) => match[1],
+    source.matchAll(
+      /\.emit(?:_to|_filter)?\(\s*(?:"([a-z0-9:_-]+)"|(?:[a-z_][a-z0-9_]*::)*([A-Z][A-Z0-9_]+))/g,
+    ),
+    (match) => match[1] ?? constants.get(match[2]) ?? match[2],
   );
 }
 

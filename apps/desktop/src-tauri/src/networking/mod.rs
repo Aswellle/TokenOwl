@@ -6,12 +6,20 @@
 //! being re-implemented per adapter. Adapters keep their own
 //! `AdapterLimits` (per-provider timeout/size defaults) and feed them in via
 //! [`HttpClientConfig::from_adapter_limits`].
+//!
+//! "The system proxy" is resolved by [`system_proxy`]: the HTTP library's own
+//! detection reads only part of what an operating system offers, and only
+//! once.
 use crate::domain::provider::{ProviderError, ProviderErrorKind, ProviderRegion, ProviderResponse};
 use reqwest::header::HeaderMap;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+pub mod system_proxy;
+
+pub use system_proxy::{Resolution, SystemProxy, SystemProxyView};
 
 /// HTTP client configuration.
 #[derive(Debug, Clone)]

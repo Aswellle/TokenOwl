@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const EXE = fileURLToPath(new URL("../src-tauri/target/native/tokenowl.exe", import.meta.url));
 const WINDOW_SCRIPT = fileURLToPath(new URL("./windows-window.ps1", import.meta.url));
 const RESIZE_SCRIPT = fileURLToPath(new URL("./windows-resize.ps1", import.meta.url));
+const FILE_DIALOG_SCRIPT = fileURLToPath(new URL("./windows-file-dialog.ps1", import.meta.url));
 
 export interface NativeDirs {
   root: string;
@@ -338,6 +339,43 @@ export async function resizeMainWindow(
     return trimmed ? (JSON.parse(trimmed) as { ok: boolean; width: number; height: number }) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Answers the native open-file dialog the isolated app has open: `open`
+ * types `path` into its file-name box and presses Open, `cancel` presses
+ * Cancel. Driven by window messages against the app's own process, so
+ * neither the developer's foreground window nor any other app's dialog is
+ * touched. Returns false when the dialog never showed or stayed open.
+ */
+export async function answerFileDialog(
+  pid: number,
+  action: "open" | "cancel",
+  path?: string,
+): Promise<boolean> {
+  if (pid <= 0) return false;
+  const args = [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    FILE_DIALOG_SCRIPT,
+    "-ProcessId",
+    String(pid),
+    "-Action",
+    action,
+  ];
+  if (action === "open") {
+    if (!path) return false;
+    args.push("-Path", path);
+  }
+  try {
+    const { stdout } = await execFileAsync("powershell.exe", args, { timeout: 60_000 });
+    const trimmed = stdout.replace(/^\uFEFF/, "").trim();
+    return trimmed ? (JSON.parse(trimmed) as { ok: boolean }).ok === true : false;
+  } catch {
+    return false;
   }
 }
 

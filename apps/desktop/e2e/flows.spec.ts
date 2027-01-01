@@ -134,6 +134,24 @@ test.describe("proxy setting", () => {
     await page.getByRole("button", { name: "保存代理地址" }).click();
     await expect(page.locator(".proxy").getByRole("status")).toContainText("已清除代理");
   });
+
+  test("shows what the system route uses, as the backend resolved it", async ({ page }) => {
+    // A setup script naming one proxy: the endpoint is shown, and the line
+    // stays out of the status role the save feedback below relies on.
+    await openSettings(page, "?scenario=proxy-system");
+    const line = page.locator(".proxy__system");
+    await expect(line).toContainText("系统代理由自动配置脚本（PAC）指定");
+    await expect(line).toContainText("经 http://127.0.0.1:7897 转发");
+    await expect(page.locator(".proxy").getByRole("status")).toHaveCount(0);
+
+    // A script the backend cannot read unambiguously names the way out.
+    await openSettings(page, "?scenario=proxy-system-unresolved");
+    await expect(line).toContainText("无法判定");
+    await expect(line).toContainText("请改用下方「自定义代理」");
+
+    await openSettings(page);
+    await expect(line).toContainText("系统当前未启用代理");
+  });
 });
 
 test.describe("diagnostics preview token", () => {

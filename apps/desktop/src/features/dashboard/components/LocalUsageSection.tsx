@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { copy } from "../../../styles/copy";
 import { IconRefresh } from "../../../components/icons";
 import { formatCompact } from "../../../lib/format";
+import { listenWithRetry } from "../../../lib/tauri";
 import type {
   DashboardBridge,
   LocalUsageSourceView,
@@ -25,7 +26,6 @@ export function LocalUsageSection({
   const [summary, setSummary] = useState<LocalUsageSummary | null>(null);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const scanningRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -45,27 +45,35 @@ export function LocalUsageSection({
     void load();
   }, [load, reloadSignal]);
 
-  // Low-frequency incremental scan while the window is visible. Hidden
-  // windows skip the tick; no watcher dependency and no busy polling.
+  // Rust owns the scan: a background loop reads the enabled sources at a low
+  // cadence whether or not this window is on screen, and announces new
+  // records with `local-usage:updated`. The panel only re-reads its summary
+  // then — and again when the window comes back into view, in case an event
+  // was missed while it was hidden.
   useEffect(() => {
-    if (!sources || sources.enabled.length === 0) return;
-    const tick = async () => {
-      if (document.visibilityState !== "visible" || scanningRef.current) return;
-      scanningRef.current = true;
+    let active = true;
+    const refresh = async () => {
       try {
-        await bridge.scanLocalUsage();
         const next = await bridge.localUsageSummary(30).catch(() => null);
-        if (next) setSummary(next);
+        if (active && next) setSummary(next);
       } catch {
-        // A background scan failure keeps the last good summary; the manual
-        // scan button surfaces errors to the user.
-      } finally {
-        scanningRef.current = false;
+        // A missed refresh keeps the last good summary; the manual scan
+        // button surfaces errors to the user.
       }
     };
-    const timer = window.setInterval(() => void tick(), 20_000);
-    return () => window.clearInterval(timer);
-  }, [bridge, sources]);
+    const unlisten = listenWithRetry("local-usage:updated", () => {
+      if (active) void refresh();
+    });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void unlisten.then((dispose) => dispose?.());
+    };
+  }, [bridge]);
 
   const toggle = async (sourceId: string, enabled: boolean) => {
     try {

@@ -58,6 +58,13 @@ pub struct ScanCursor {
     pub signature: String,
     /// Fingerprint of the last [`ANCHOR_BYTES`] bytes before `offset`.
     pub anchor: String,
+    /// Parser-owned state to restore at the resume point, so a resumed scan
+    /// sees what a whole-file scan would have accumulated — a running total
+    /// to difference against, or a counter that keeps event identities
+    /// stable. Opaque here; absent on cursors written before it existed and
+    /// on sources whose parser needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_state: Option<String>,
 }
 
 /// Bytes that identify a file's head. Any replacement or truncation at the
@@ -107,6 +114,7 @@ fn cursor_after_scan(file: &Path, offset: u64) -> Option<ScanCursor> {
         offset,
         signature: head_signature(file, offset)?,
         anchor: anchor_at(file, offset)?,
+        tail_state: None,
     })
 }
 
@@ -185,24 +193,30 @@ fn read_bounded_line(
     }
 }
 
+/// The persisted cursor that still describes this file: same identity, not
+/// past the end, and the head and the bytes before the offset both match.
+/// `None` means the file is new, or was replaced or rewritten since the
+/// cursor was written.
+pub(crate) fn matching_cursor<'a>(
+    file: &Path,
+    cursors: &'a [ScanCursor],
+) -> Option<&'a ScanCursor> {
+    let metadata = std::fs::metadata(file).ok()?;
+    let identity = file_identity(file);
+    cursors.iter().find(|cursor| {
+        cursor.file_id == identity
+            && cursor.offset <= metadata.len()
+            && head_signature(file, cursor.offset).as_deref() == Some(cursor.signature.as_str())
+            && anchor_at(file, cursor.offset).as_deref() == Some(cursor.anchor.as_str())
+    })
+}
+
 /// Where a scan of this file would resume: zero unless a cursor matches the
 /// file identity, its head fingerprint, its length bound, and the bytes just
 /// before the recorded offset. Also used by parsers that need to know whether
 /// they are seeing the whole session or only its tail.
 pub(crate) fn resume_start(file: &Path, cursors: &[ScanCursor]) -> u64 {
-    let Ok(metadata) = std::fs::metadata(file) else {
-        return 0;
-    };
-    let identity = file_identity(file);
-    cursors
-        .iter()
-        .find(|cursor| {
-            cursor.file_id == identity
-                && cursor.offset <= metadata.len()
-                && head_signature(file, cursor.offset).as_deref() == Some(cursor.signature.as_str())
-                && anchor_at(file, cursor.offset).as_deref() == Some(cursor.anchor.as_str())
-        })
-        .map_or(0, |cursor| cursor.offset)
+    matching_cursor(file, cursors).map_or(0, |cursor| cursor.offset)
 }
 
 /// Scans one JSONL file incrementally: resumes from the cursor that matches
@@ -213,13 +227,17 @@ pub(crate) fn resume_start(file: &Path, cursors: &[ScanCursor]) -> u64 {
 /// `on_line` receives the line text (without its terminator) and the line's
 /// byte offset; the offset is stable across scans and is what per-line dedup
 /// identities should use.
+///
+/// Returns the index of the cursor pushed onto `outcome.cursors`, so the
+/// parser can attach its [`ScanCursor::tail_state`] to it; `None` when the
+/// file was skipped or unreadable.
 pub(crate) fn scan_jsonl_file(
     file: &Path,
     cursors: &[ScanCursor],
     outcome: &mut ScanOutcome,
     on_line: impl FnMut(&str, u64),
-) {
-    scan_jsonl_file_capped(file, cursors, outcome, MAX_FILE_BYTES, on_line);
+) -> Option<usize> {
+    scan_jsonl_file_capped(file, cursors, outcome, MAX_FILE_BYTES, on_line)
 }
 
 /// [`scan_jsonl_file`] with an explicit total-size cap. The Magpie ledger is
@@ -231,37 +249,37 @@ pub(crate) fn scan_jsonl_file_capped(
     outcome: &mut ScanOutcome,
     max_file_bytes: u64,
     mut on_line: impl FnMut(&str, u64),
-) {
+) -> Option<usize> {
     // `symlink_metadata` does not follow links. The sources are restricted to
     // known directories; a symlink wearing a `.jsonl` name would otherwise
     // read a file from outside that tree. Refuse it rather than follow.
     let Ok(metadata) = std::fs::symlink_metadata(file) else {
-        return;
+        return None;
     };
     if !metadata.is_file() {
         outcome
             .skipped
             .push(format!("{}: not a regular file", file_label(file)));
-        return;
+        return None;
     }
     if metadata.len() > max_file_bytes {
         outcome
             .skipped
             .push(format!("{}: file exceeds the size cap", file_label(file)));
-        return;
+        return None;
     }
     let start = resume_start(file, cursors);
     let Ok(mut handle) = std::fs::File::open(file) else {
         outcome
             .errors
             .push(format!("{}: file is unreadable", file_label(file)));
-        return;
+        return None;
     };
     if handle.seek(std::io::SeekFrom::Start(start)).is_err() {
         outcome
             .errors
             .push(format!("{}: file is not seekable", file_label(file)));
-        return;
+        return None;
     }
     let mut reader = std::io::BufReader::new(handle);
     let mut buffer = Vec::new();
@@ -296,10 +314,10 @@ pub(crate) fn scan_jsonl_file_capped(
             on_line(text, line_start);
         }
     }
-    if let Some(cursor) = cursor_after_scan(file, offset) {
-        outcome.cursors.push(cursor);
-    }
+    let cursor = cursor_after_scan(file, offset)?;
+    outcome.cursors.push(cursor);
     outcome.scanned_files += 1;
+    Some(outcome.cursors.len() - 1)
 }
 
 /// A file name safe to show in UI skip/error summaries. Absolute paths never

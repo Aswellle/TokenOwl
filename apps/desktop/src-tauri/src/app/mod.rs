@@ -1554,6 +1554,7 @@ pub fn run() {
             commands::accounts_update_credential,
             commands::accounts_export_config,
             commands::accounts_import_preview,
+            commands::accounts_import_pick_file,
             commands::agent_import_preview,
             commands::agent_import_lan_consent,
             commands::agent_import_commit,

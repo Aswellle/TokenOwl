@@ -253,7 +253,7 @@ F16 压力提示 `未上报窗口额度`。新增 e2e `?scenario=balance-only`�
 | 域 | 场景 | 层 | 用例位置 |
 |---|---|---|---|
 | 刷新策略 | 选择 1/5/10/15/30 分钟上限并持久化；自适应开关独立保存；保存失败回滚并说明 | B | e2e/settings.spec.ts；src/test/RefreshSection.test.tsx |
-| 账户备份 | 勾选账户导出不含密钥的 JSON；粘贴备份校验预览；逐条输入新 Key 后创建并验证；缺 Key 不调用创建 | B/A | e2e/settings.spec.ts；src/test/BackupSection.test.tsx |
+| 账户备份 | 勾选账户导出不含密钥的 JSON；粘贴备份校验预览；逐条输入新 Key 后创建并验证；缺 Key 不调用创建；文件选择器选中后自动校验、取消保持原样、读取失败有提示 | B/A | e2e/settings.spec.ts；src/test/BackupSection.test.tsx |
 | 诊断包 | 生成预览、导出所审阅内容；token 过期时丢弃预览而不是写入另一份文档 | B/A | e2e/settings.spec.ts；src/test/DiagnosticsSection.test.tsx |
 | 端点测试 | 供应商详情逐端点结果（可访问/认证失败/HTTP 状态/延迟）；命令失败不冒充成功 | B/A | e2e/dashboard.spec.ts；src/test/ProviderEndpointTest.test.tsx |
 | 刷新计划 | 每账户 due 时间、失败退避、空闲加倍/低额度减半、上下限 | A（Rust） | commands/accounts.rs cadence_tests；commands/refresh.rs tests |
@@ -286,7 +286,7 @@ F16 压力提示 `未上报窗口额度`。新增 e2e `?scenario=balance-only`�
 | 账户闭环 | 自定义账户创建、LAN 同意、首刷额度、端点测试、密钥不进入 DOM/SQLite | 同上 |
 | 密钥轮换 | 401 拒绝候选 → 旧 Key 继续可用；供应商吊销旧 Key 后轮换到已验证新 Key；之后仅新 Key 可刷新 | e2e-native/rotation.spec.ts |
 | 降级路径 | 500 / 429(Retry-After) / 非 JSON 200 均保留最后快照并显示错误类；401 端点测试归为“认证失败” | e2e-native/degraded.spec.ts |
-| 备份/诊断 | 导出不含密钥、删除后导入预览、逐条重输 Key 创建；诊断预览/导出、token 过期拒绝写第二份文档；删除账户清理 keyring | e2e-native/backup-diagnostics.spec.ts |
+| 备份/诊断 | 导出不含密钥、删除后经原生文件对话框导入预览（取消 / 非 UTF-8 文件 / 真实备份）、逐条重输 Key 创建；诊断预览/导出、token 过期拒绝写第二份文档；删除账户清理 keyring | e2e-native/backup-diagnostics.spec.ts |
 | 通知 | 低额度真实触发、单条/全部已读、总开关与依赖字段锁定、阈值 blur 保存 | e2e-native/notifications.spec.ts |
 | 本地用量 | Claude Code + Codex fixture、opt-in 门禁（启用即触发扫描）、cursor 续扫、重复扫描零新增、清除/禁用、提示词不落库；面板由后台循环的 `local-usage:updated` 事件驱动刷新（Rust 单元测试覆盖禁用源不被读取、节奏钳制、并发扫描只入库一次、OpenCode 数据库只读读取） | e2e-native/local-usage.spec.ts、src/test/LocalUsageSection.test.tsx |
 | 社区清单 | 有效包加载/创建、映射 usage、reset 端点真实请求、无效包列入 skipped | e2e-native/community.spec.ts |

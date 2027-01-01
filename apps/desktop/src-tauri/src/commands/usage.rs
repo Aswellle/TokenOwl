@@ -3,7 +3,7 @@
 //! idempotent persistence, no upload path.
 
 use super::{AppHandle, AppRuntime, Arc, CommandError, Emitter as _, State, unix_seconds};
-use crate::usage::{ScanCursor, ScanOutcome, claude_code, codex};
+use crate::usage::{ScanCursor, ScanOutcome, claude_code, codex, opencode};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -58,6 +58,28 @@ pub fn known_sources() -> Vec<KnownSource> {
             // rollout format as openai/codex writes it, but Codex is not
             // installed on the development machine: no real file has been
             // read yet, so this stays honestly unverified.
+            verified: false,
+        },
+        KnownSource {
+            id: opencode::SOURCE_ID.to_owned(),
+            name: "OpenCode".to_owned(),
+            directories: vec!["~/.local/share/opencode（或 $XDG_DATA_HOME/opencode）".to_owned()],
+            file_types: vec!["opencode.db、opencode-<渠道>.db".to_owned()],
+            collected: vec![
+                "时间戳".to_owned(),
+                "会话 ID".to_owned(),
+                "模型名".to_owned(),
+                "四类 Token 计数".to_owned(),
+            ],
+            never_collected: vec![
+                "提示词正文".to_owned(),
+                "回复正文".to_owned(),
+                "消息内容与错误信息".to_owned(),
+                "工作目录路径".to_owned(),
+            ],
+            // Checked against the v2.7.0 sources. OpenCode keeps no session
+            // database on the development machine, so no real file has been
+            // read and this stays honestly unverified.
             verified: false,
         },
     ]
@@ -376,6 +398,7 @@ fn scan_source(source_id: &str, home: &Path, cursors: &[ScanCursor]) -> ScanOutc
     match source_id {
         claude_code::SOURCE_ID => claude_code::scan(home, cursors),
         codex::SOURCE_ID => codex::scan(home, cursors),
+        opencode::SOURCE_ID => opencode::scan(home, cursors),
         other => ScanOutcome {
             source_id: other.to_owned(),
             scanned_files: 0,

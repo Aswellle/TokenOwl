@@ -19,6 +19,7 @@ import type {
   LocalUsageSourceView,
   LocalUsageSummary,
   HistoryExportResult,
+  PickedImportFile,
   DashboardBridge,
   GenericOpenAiAccountInput,
   HistoryDayBreakdownViewModel,
@@ -163,6 +164,7 @@ export const tauriBridge: DashboardBridge = {  listAccounts: () => invoke<Accoun
       "accounts_export_config",
       accountIds ? { accountIds } : undefined,
     ),
+  pickImportFile: () => invoke<PickedImportFile | null>("accounts_import_pick_file"),
   previewAccountImport: (payload: string) =>
     invoke<AccountImportPreview>("accounts_import_preview", { payload }),
   testAccountEndpoints: (accountId: string) =>

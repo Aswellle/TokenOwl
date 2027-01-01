@@ -89,6 +89,7 @@ function makeBridge(overrides: Partial<DashboardBridge> = {}): DashboardBridge {
     exportHistory: vi.fn(async () => ({ path: "C:\mock\export.csv", rows: 0 })),
     exportAccountConfig: vi.fn(async () => ({ path: "C:\mockccounts.json", accounts: 0 })),
     previewAccountImport: vi.fn(async () => ({ schemaVersion: 1, exportedAt: 0, entries: [] })),
+    pickImportFile: vi.fn(async () => null),
     testAccountEndpoints: vi.fn(async (accountId: string) => ({
       accountId,
       providerId: "test",

@@ -12,6 +12,7 @@ import type {
   NotificationPreferencesViewModel,
   ManifestProfileViewModel,
   NotificationViewModel,
+  PickedImportFile,
   ProviderMatrixRowViewModel,
   RefreshSettings,
   UsageWindowsViewModel,
@@ -649,6 +650,25 @@ export function createMockBridge(): DashboardBridge {
       return {
         path: "/mock/exports/tokenowl-accounts-20260101-000000-demo.json",
         accounts: count,
+      };
+    },
+    async pickImportFile(): Promise<PickedImportFile | null> {
+      await new Promise((resolve) => setTimeout(resolve, latency()));
+      if (hasScenario("import-pick-fail")) throw new Error("模拟读取备份文件失败");
+      if (hasScenario("import-pick-cancel")) return null;
+      return {
+        fileName: "tokenowl-accounts-20260101-000000-demo.json",
+        payload: JSON.stringify({
+          schemaVersion: 1,
+          exportedAt: 1_767_225_600,
+          accounts: [
+            {
+              providerId: "deepseek",
+              label: "Imported",
+              baseUrl: "https://api.deepseek.com/v1",
+            },
+          ],
+        }),
       };
     },
     async previewAccountImport(payload: string): Promise<AccountImportPreview> {

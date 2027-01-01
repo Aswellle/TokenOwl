@@ -126,11 +126,18 @@ test("local usage opt-in scans both sources, resumes incrementally, and stores n
     const section = page.locator(".local-usage-section");
     await expect(section.getByRole("heading", { name: "本地 Agent 使用量" })).toBeVisible();
 
-    // Both known sources are disclosed, including the Codex parser's honest
-    // "not verified against a real installation" note.
-    await expect(section.getByText("~/.claude/projects")).toBeVisible();
-    await expect(section.getByText("~/.codex/sessions")).toBeVisible();
-    await expect(section.getByText("解析器尚未在真实安装上核验")).toBeVisible();
+    // Every known source is disclosed with the directory it may read. Claude
+    // Code's parser is verified; Codex's and OpenCode's carry the honest
+    // "not verified against a real installation" note, one per source.
+    const sourceRow = (name: string) =>
+      section.locator(".local-usage__source", { hasText: name });
+    await expect(section.locator(".local-usage__source")).toHaveCount(3);
+    await expect(sourceRow("Claude Code")).toContainText("~/.claude/projects");
+    await expect(sourceRow("Claude Code")).not.toContainText("解析器尚未在真实安装上核验");
+    await expect(sourceRow("Codex CLI")).toContainText("~/.codex/sessions");
+    await expect(sourceRow("Codex CLI")).toContainText("解析器尚未在真实安装上核验");
+    await expect(sourceRow("OpenCode")).toContainText("~/.local/share/opencode");
+    await expect(sourceRow("OpenCode")).toContainText("解析器尚未在真实安装上核验");
     await expect(section).toContainText("提示词正文");
 
     const scanButton = section.getByRole("button", { name: "立即扫描" });

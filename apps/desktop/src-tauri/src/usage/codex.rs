@@ -24,12 +24,13 @@
 //! installation: Codex is not installed on the development machine, which the
 //! source list states honestly. Unknown line shapes are skipped, never
 //! guessed at. Rollouts older than a week are compressed in place to
-//! `.jsonl.zst` by Codex itself; those are reported as skipped, not dropped
-//! silently.
+//! `.jsonl.zst` by Codex itself and never appended to again, so a compressed
+//! file is decoded whole exactly once and recognized by its cursor from then
+//! on.
 
 use super::{
     LocalUsageEvent, ScanCursor, ScanOutcome, file_identity, file_label, fnv1a64, matching_cursor,
-    scan_jsonl_file,
+    scan_jsonl_file, scan_zstd_jsonl_file,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,24 +59,16 @@ pub fn scan(home: &Path, cursors: &[ScanCursor]) -> ScanOutcome {
         errors: Vec::new(),
     };
     let directory = source_directory(home);
-    let (files, compressed) = collect_jsonl_files(&directory);
-    for name in compressed {
-        outcome
-            .skipped
-            .push(format!("{name}: compressed rollout (zstd) is not read"));
-    }
-    for file in files {
+    for file in collect_jsonl_files(&directory) {
         scan_file(&file, cursors, &mut outcome);
     }
     outcome
 }
 
-/// Every readable rollout under the directory, plus the names of the ones
-/// Codex has compressed since. Only regular `.jsonl` files are read; the
-/// `.jsonl.zst` form is listed so the skip is visible instead of silent.
-fn collect_jsonl_files(directory: &Path) -> (Vec<PathBuf>, Vec<String>) {
+/// Every readable rollout under the directory: regular `.jsonl` files and
+/// the `.jsonl.zst` form Codex compresses older rollouts into.
+fn collect_jsonl_files(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let mut compressed = Vec::new();
     let mut stack = vec![directory.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -88,26 +81,38 @@ fn collect_jsonl_files(directory: &Path) -> (Vec<PathBuf>, Vec<String>) {
                     continue;
                 }
                 stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+            } else if is_compressed(&path) || path.extension().is_some_and(|ext| ext == "jsonl") {
                 files.push(path);
-            } else if path.to_string_lossy().ends_with(".jsonl.zst") {
-                compressed.push(file_label(&path));
             }
         }
     }
     files.sort();
-    compressed.sort();
-    (files, compressed)
+    files
+}
+
+fn is_compressed(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(".jsonl.zst")
 }
 
 fn scan_file(file: &Path, cursors: &[ScanCursor], outcome: &mut ScanOutcome) {
+    let compressed = is_compressed(file);
+    if compressed && matching_cursor(file, cursors).is_some() {
+        // Codex never appends to a rollout it has compressed, so a file the
+        // cursor already knows is fully read.
+        return;
+    }
     let mut parser = LineParser::new(file, cursors);
     let mut events = Vec::new();
-    let cursor_index = scan_jsonl_file(file, cursors, outcome, |line, _offset| {
+    let mut on_line = |line: &str, _offset: u64| {
         if let Some(event) = parser.parse(line) {
             events.push(event);
         }
-    });
+    };
+    let cursor_index = if compressed {
+        scan_zstd_jsonl_file(file, outcome, &mut on_line)
+    } else {
+        scan_jsonl_file(file, cursors, outcome, &mut on_line)
+    };
     // The cursor is the only thing a resumed scan gets back: carry the parser
     // state it will need so the tail is read with the same knowledge a whole
     // file scan has.
@@ -788,29 +793,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// Codex compresses rollouts older than a week in place; the scanner
-    /// cannot read them and says so instead of dropping them silently.
+    /// A compressed rollout as a reference encoder writes it (zstd level 3,
+    /// the level Codex uses) and its plain twin, generated together.
+    const COMPRESSED_FIXTURE: &[u8] =
+        include_bytes!("../../tests/fixtures/codex/rollout-compressed.jsonl.zst");
+    const PLAIN_FIXTURE: &str = include_str!("../../tests/fixtures/codex/rollout-compressed.jsonl");
+
+    /// Codex compresses rollouts older than a week in place. The compressed
+    /// file yields exactly what its plain twin does — same events, same
+    /// identities — because the identity comes from the rollout's content.
     #[test]
-    fn compressed_rollouts_are_reported_as_skipped() {
+    fn a_compressed_rollout_reads_like_its_plain_twin() {
+        let plain_home = home("zst-plain");
+        write_session(&plain_home, PLAIN_FIXTURE);
+        let plain = scan(&plain_home, &[]);
+        assert_eq!(plain.events.len(), 2, "the twin itself has two responses");
+        let _ = std::fs::remove_dir_all(&plain_home);
+
         let home = home("zst");
         let day = source_directory(&home).join("2026").join("11").join("10");
         std::fs::create_dir_all(&day).expect("day dir");
-        std::fs::write(
-            day.join("rollout-2026-11-10T08-59-00-old.jsonl.zst"),
-            [0x28_u8, 0xb5, 0x2f, 0xfd, 0x00, 0x01],
-        )
-        .expect("zst stand-in");
-        write_session(&home, &format!("{META_LINE}\n{FIRST_TURN}\n"));
+        let compressed =
+            day.join("rollout-2026-11-10T08-59-00-0196c0a2-7f3d-7c2e-9a51-3f6d2b8e4c01.jsonl.zst");
+        std::fs::write(&compressed, COMPRESSED_FIXTURE).expect("write zst");
         let outcome = scan(&home, &[]);
-        assert_eq!(outcome.events.len(), 1);
-        assert_eq!(
-            outcome.skipped,
-            vec![
-                "rollout-2026-11-10T08-59-00-old.jsonl.zst: compressed rollout (zstd) is not read"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(outcome.events, plain.events);
+        assert_eq!(outcome.events[0].input_tokens, Some(1_200));
+        assert_eq!(outcome.events[1].input_tokens, Some(100));
+        assert_eq!(outcome.scanned_files, 1);
+        assert_eq!(outcome.skipped, Vec::<String>::new());
         assert_eq!(outcome.errors, Vec::<String>::new());
+        assert_eq!(
+            outcome.cursors[0].offset,
+            u64::try_from(COMPRESSED_FIXTURE.len()).unwrap(),
+            "the cursor describes the compressed bytes"
+        );
+
+        // Codex never appends to a compressed rollout: the next scan
+        // recognizes it and does not decode it again.
+        let again = scan(&home, &outcome.cursors);
+        assert_eq!(again.events, Vec::new());
+        assert_eq!(again.scanned_files, 0);
+        assert_eq!(again.errors, Vec::<String>::new());
+
+        // A file replaced under the same name no longer matches the cursor
+        // and is read again; one that is not a zstd stream is reported.
+        write_rollout(
+            &home,
+            "rollout-2026-11-10T08-59-00-0196c0a2-7f3d-7c2e-9a51-3f6d2b8e4c01.jsonl.zst",
+            "{\"type\":\"session_meta\"}\n",
+        );
+        let replaced = scan(&home, &outcome.cursors);
+        assert_eq!(replaced.events, Vec::new());
+        assert_eq!(replaced.errors.len(), 1);
+        assert!(replaced.errors[0].contains("not a zstd stream"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

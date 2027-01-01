@@ -42,7 +42,7 @@ pub fn known_sources() -> Vec<KnownSource> {
             id: codex::SOURCE_ID.to_owned(),
             name: "Codex CLI".to_owned(),
             directories: vec!["~/.codex/sessions".to_owned()],
-            file_types: vec!["*.jsonl".to_owned()],
+            file_types: vec!["*.jsonl".to_owned(), "*.jsonl.zst".to_owned()],
             collected: vec![
                 "时间戳".to_owned(),
                 "会话 ID".to_owned(),

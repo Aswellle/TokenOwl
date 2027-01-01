@@ -418,6 +418,28 @@ export interface ProxyRouting {
   international: ProxyRoute;
 }
 
+/** Where the backend found the system proxy. */
+export type SystemProxySource = "environment" | "static" | "auto_config";
+
+/** Why the `system` route is direct although the system names a proxy. */
+export type SystemProxyNote = "script_unreachable" | "script_unresolved";
+
+/**
+ * What the `system` route uses right now, as the backend resolved it.
+ * Endpoints are `scheme://host:port` and never carry credentials.
+ * `resolved` is false where the backend leaves the system proxy to the HTTP
+ * library (non-Windows); the other fields then say nothing.
+ */
+export interface SystemProxyView {
+  resolved: boolean;
+  active: boolean;
+  source: SystemProxySource | null;
+  httpEndpoint: string | null;
+  httpsEndpoint: string | null;
+  bypassRules: number;
+  note: SystemProxyNote | null;
+}
+
 /** Detection state for one read-only agent configuration source. */
 export type AgentSourceState = "ready" | "not_found" | "partial" | "error" | "not_scanned";
 
@@ -684,6 +706,10 @@ export interface DashboardBridge {
   getProxyRouting(): Promise<ProxyRouting>;
   /** Persists and applies the routing policy immediately. */
   setProxyRouting(routing: ProxyRouting): Promise<ProxyRouting>;
+  /** What the `system` route uses right now, as the backend resolved the
+   * operating system's proxy configuration. Refreshes through the
+   * `system-proxy:updated` event. */
+  getSystemProxy(): Promise<SystemProxyView>;
   /** Whether the user last collapsed the dashboard's bottom dock. */
   getDockCollapsed(): Promise<boolean>;
   /** Persists the dock's collapsed state for the next launch. */

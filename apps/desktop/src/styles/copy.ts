@@ -394,7 +394,22 @@ export const copy = {
     routeCustom: "自定义代理",
     routeCustomUnavailable: "先保存下面的代理地址才能选择",
     systemNote:
-      "「系统代理」使用操作系统的代理设置（Windows：设置 → 网络和 Internet → 代理），切换后下一次请求即生效。",
+      "「系统代理」跟随操作系统的代理设置（Windows：设置 → 网络和 Internet → 代理），支持手动代理和自动配置脚本（PAC）；系统设置变化后最多 10 秒自动跟上，无需重启。本机回环地址（127.0.0.1、localhost）始终直连。",
+    systemState: {
+      loading: "正在读取系统代理设置…",
+      inactive: "系统当前未启用代理；选择「系统代理」的请求将直连。",
+      fromEnvironment: "系统代理来自环境变量",
+      fromStatic: "系统代理为手动设置",
+      fromAutoConfig: "系统代理由自动配置脚本（PAC）指定；脚本不求值，只在其中只出现一个代理时采用",
+      via: (endpoint: string) => `，经 ${endpoint} 转发`,
+      split: (http: string, https: string) => `，http 经 ${http}、https 经 ${https} 转发`,
+      bypass: (count: number) => `；另有 ${count} 条直连例外`,
+      scriptDirect: "自动配置脚本（PAC）要求直连；选择「系统代理」的请求将直连。",
+      scriptUnreachable:
+        "自动配置脚本（PAC）暂时无法读取；选择「系统代理」的请求暂时直连，稍后会自动重试。",
+      scriptUnresolved:
+        "自动配置脚本（PAC）包含多个代理或在代码中拼装地址，无法判定；请改用下方「自定义代理」填入代理地址。",
+    },
     groupCustom: "自定义代理地址",
     groupCustomIntro: "保存后即可在上面的分流规则中选择「自定义代理」。常见代理工具：Clash Verge / Clash 默认 http://127.0.0.1:7890，v2rayN 默认 http://127.0.0.1:10809。",
     proxyLabel: "代理地址",

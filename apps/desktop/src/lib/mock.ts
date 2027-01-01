@@ -14,6 +14,7 @@ import type {
   NotificationViewModel,
   PickedImportFile,
   ProviderMatrixRowViewModel,
+  SystemProxyView,
   RefreshSettings,
   UsageWindowsViewModel,
 } from "../types";
@@ -624,6 +625,29 @@ export function createMockBridge(): DashboardBridge {
       await new Promise((resolve) => setTimeout(resolve, latency()));
       if (hasScenario("proxy-fail")) throw new Error("模拟分流保存失败");
       return routing;
+    },
+    async getSystemProxy(): Promise<SystemProxyView> {
+      await new Promise((resolve) => setTimeout(resolve, latency()));
+      const inactive: SystemProxyView = {
+        resolved: true,
+        active: false,
+        source: null,
+        httpEndpoint: null,
+        httpsEndpoint: null,
+        bypassRules: 0,
+        note: hasScenario("proxy-system-unresolved") ? "script_unresolved" : null,
+      };
+      if (!hasScenario("proxy-system")) return inactive;
+      const endpoint = "http://127.0.0.1:7897";
+      return {
+        resolved: true,
+        active: true,
+        source: "auto_config",
+        httpEndpoint: endpoint,
+        httpsEndpoint: endpoint,
+        bypassRules: 0,
+        note: null,
+      };
     },
     async getDockCollapsed() {
       await new Promise((resolve) => setTimeout(resolve, latency()));

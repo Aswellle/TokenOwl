@@ -1,13 +1,48 @@
 import { useEffect, useRef, useState } from "react";
-import { bridgeErrorCode } from "../../../lib/tauri";
+import { bridgeErrorCode, listenWithRetry } from "../../../lib/tauri";
 import { copy } from "../../../styles/copy";
-import type { DashboardBridge, ProxyRoute, ProxyRouting } from "../../../types";
+import type {
+  DashboardBridge,
+  ProxyRoute,
+  ProxyRouting,
+  SystemProxyView,
+} from "../../../types";
 
 const ROUTES: { value: ProxyRoute; label: string }[] = [
   { value: "direct", label: copy.proxy.routeDirect },
   { value: "system", label: copy.proxy.routeSystem },
   { value: "custom", label: copy.proxy.routeCustom },
 ];
+
+/** One sentence on what the system route uses, from the backend's own
+ * resolution of the operating system's proxy configuration. `null` where the
+ * backend leaves that to the HTTP library and has nothing to report. */
+function systemStateText(view: SystemProxyView): string | null {
+  if (!view.resolved) return null;
+  const text = copy.proxy.systemState;
+  if (!view.active) {
+    switch (view.note) {
+      case "script_unreachable":
+        return text.scriptUnreachable;
+      case "script_unresolved":
+        return text.scriptUnresolved;
+      default:
+        return view.source === "auto_config" ? text.scriptDirect : text.inactive;
+    }
+  }
+  const origin =
+    view.source === "environment"
+      ? text.fromEnvironment
+      : view.source === "static"
+        ? text.fromStatic
+        : text.fromAutoConfig;
+  const http = view.httpEndpoint ?? view.httpsEndpoint;
+  const https = view.httpsEndpoint ?? view.httpEndpoint;
+  const route =
+    http && https && http !== https ? text.split(http, https) : text.via(https ?? "");
+  const bypass = view.bypassRules > 0 ? text.bypass(view.bypassRules) : "";
+  return `${origin}${route}${bypass}。`;
+}
 
 /**
  * Proxy transport settings, split by provider region.
@@ -16,11 +51,14 @@ const ROUTES: { value: ProxyRoute; label: string }[] = [
  * direct connection at home, the system proxy abroad — so the policy is one
  * route per class instead of a single global switch. The backend reads the
  * policy per request, which is why a change applies immediately and no copy
- * talks about restarting.
+ * talks about restarting. What "the system proxy" currently is gets resolved
+ * by the backend as well; the panel shows that answer and follows its
+ * changes.
  */
 export function ProxySection({ bridge }: { bridge: DashboardBridge }) {
   const [url, setUrl] = useState("");
   const [routing, setRouting] = useState<ProxyRouting | null>(null);
+  const [system, setSystem] = useState<SystemProxyView | null>(null);
   const [busy, setBusy] = useState(false);
   const [routingBusy, setRoutingBusy] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -51,8 +89,29 @@ export function ProxySection({ bridge }: { bridge: DashboardBridge }) {
     } else {
       setRouting({ domestic: "direct", international: "system" });
     }
+    // The system proxy is whatever the operating system says right now. The
+    // backend resolves it on its own and reports each change, so the panel
+    // never computes one itself; a failed read simply leaves the line out.
+    const readSystem = bridge.getSystemProxy?.bind(bridge);
+    const refreshSystem = () => {
+      readSystem
+        ?.()
+        .then((value) => {
+          if (mounted.current) setSystem(value);
+        })
+        .catch(() => null);
+    };
+    refreshSystem();
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listenWithRetry("system-proxy:updated", refreshSystem).then((stop) => {
+      if (disposed) stop?.();
+      else unlisten = stop;
+    });
     return () => {
       mounted.current = false;
+      disposed = true;
+      unlisten?.();
     };
   }, [bridge]);
 
@@ -186,6 +245,11 @@ export function ProxySection({ bridge }: { bridge: DashboardBridge }) {
             {routingError}
           </p>
         )}
+        <p className="proxy__system" aria-live="polite">
+          {system === null
+            ? copy.proxy.systemState.loading
+            : (systemStateText(system) ?? copy.proxy.systemState.loading)}
+        </p>
         <p className="history__note">{copy.proxy.systemNote}</p>
       </div>
 

@@ -3180,6 +3180,16 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* What the system route uses right now, as the backend resolved it. Read a
+   step above the footnote below it: it changes with the operating system. */
+.proxy__system {
+  margin: 10px 0 0;
+  font-size: var(--step-1);
+  color: var(--ink-2);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 /* Explicit proxy setting: one row for input + action. */
 .proxy__actions {
   display: flex;

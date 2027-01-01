@@ -3620,6 +3620,16 @@ button:disabled {
   scrollbar-gutter: stable;
 }
 
+/* The pick button shares the label row: picking a file and pasting its
+   text are two ways to fill the same textarea below. */
+.backup__source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
 .backup__preview {
   display: grid;
   gap: 8px;

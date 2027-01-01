@@ -170,6 +170,132 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    fn temp_home(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "tokenowl-usage-{name}-{}-{}",
+            std::process::id(),
+            nanoid::nanoid!(4)
+        ))
+    }
+
+    fn assistant_line(uuid: &str, input: u32) -> String {
+        REAL_SHAPED_LINE
+            .replace("\"uuid\":\"u-abc\"", &format!("\"uuid\":\"{uuid}\""))
+            .replace(
+                "\"input_tokens\":32029",
+                &format!("\"input_tokens\":{input}"),
+            )
+    }
+
+    /// Rotation: the old session file moves aside and a new file takes its
+    /// name. The moved file has no cursor and is read whole again, but every
+    /// line keeps the uuid-derived identity the store already holds, so the
+    /// rotation counts nothing twice.
+    #[test]
+    fn a_rotated_session_file_keeps_its_event_identities() {
+        let home = temp_home("rotate");
+        let project = source_directory(&home).join("D--AI-TokenOwl");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let file = project.join("session-1.jsonl");
+        std::fs::write(&file, format!("{}\n", assistant_line("u-a", 100))).expect("write");
+        let before = scan(&home, &[]);
+        assert_eq!(before.events.len(), 1);
+
+        std::fs::rename(&file, project.join("session-1.archived.jsonl")).expect("rotate");
+        std::fs::write(&file, format!("{}\n", assistant_line("u-b", 200))).expect("new file");
+        let after = scan(&home, &before.cursors);
+        assert_eq!(
+            after.events.len(),
+            2,
+            "the archived file is read whole, the new one too"
+        );
+        assert_eq!(
+            after.events[0], before.events[0],
+            "the rotated line keeps its identity"
+        );
+        assert_ne!(
+            after.events[1].source_event_id,
+            before.events[0].source_event_id
+        );
+        assert_eq!(after.cursors.len(), 2, "one cursor per live file");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A delayed write: the line arrives in two pieces. The first scan leaves
+    /// it for later; the second picks it up whole, exactly once.
+    #[test]
+    fn a_line_written_in_two_pieces_is_counted_once_it_completes() {
+        let home = temp_home("delayed");
+        let project = source_directory(&home).join("D--AI-TokenOwl");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let file = project.join("session-1.jsonl");
+        let line = assistant_line("u-late", 300);
+        let (head, tail) = line.split_at(line.len() / 2);
+        std::fs::write(&file, head).expect("first half");
+        let first = scan(&home, &[]);
+        assert_eq!(first.events, Vec::new());
+        assert_eq!(first.cursors.len(), 1, "the file is known to the scanner");
+        assert_eq!(
+            first.cursors[0].offset, 0,
+            "but nothing complete was consumed"
+        );
+
+        let mut body = std::fs::read_to_string(&file).expect("read");
+        body.push_str(tail);
+        body.push('\n');
+        std::fs::write(&file, body).expect("second half");
+        let second = scan(&home, &first.cursors);
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(second.events[0].input_tokens, Some(300));
+        let third = scan(&home, &second.cursors);
+        assert_eq!(third.events, Vec::new(), "and never again");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A cursor whose file is gone is simply dropped: nothing is emitted and
+    /// the next persisted set no longer carries it.
+    #[test]
+    fn a_cursor_outliving_its_file_is_dropped() {
+        let home = temp_home("deleted");
+        let project = source_directory(&home).join("D--AI-TokenOwl");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let file = project.join("session-1.jsonl");
+        std::fs::write(&file, format!("{}\n", assistant_line("u-gone", 400))).expect("write");
+        let first = scan(&home, &[]);
+        assert_eq!(first.cursors.len(), 1);
+
+        std::fs::remove_file(&file).expect("delete");
+        let second = scan(&home, &first.cursors);
+        assert_eq!(second.events, Vec::new());
+        assert_eq!(
+            second.cursors,
+            Vec::new(),
+            "the stale cursor is not carried forward"
+        );
+        assert_eq!(second.errors, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The same record written twice (a replayed line, a copied file) yields
+    /// two observations with one identity; the store's unique key collapses
+    /// them, which is only true because the identity is the record's uuid.
+    #[test]
+    fn a_replayed_record_keeps_one_identity() {
+        let home = temp_home("replay");
+        let project = source_directory(&home).join("D--AI-TokenOwl");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let line = assistant_line("u-dup", 500);
+        std::fs::write(project.join("session-1.jsonl"), format!("{line}\n{line}\n"))
+            .expect("write");
+        let outcome = scan(&home, &[]);
+        assert_eq!(outcome.events.len(), 2, "the scanner reports what it read");
+        assert_eq!(
+            outcome.events[0].source_event_id, outcome.events[1].source_event_id,
+            "both carry the record's own identity"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn an_absent_installation_scans_to_nothing() {
         let home =

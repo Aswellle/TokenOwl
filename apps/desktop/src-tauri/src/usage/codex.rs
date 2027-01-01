@@ -562,6 +562,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A cumulative total that moves backwards is a reset or a rewritten
+    /// counter, never negative usage: the difference clamps to zero, the
+    /// line carries no event, and the total after the reset is its own delta.
+    #[test]
+    fn a_cumulative_counter_that_moves_backwards_is_not_negative_usage() {
+        let home = home("backwards");
+        // CUMULATIVE_2 is 2300; the line after it drops to 1500.
+        let lower = CUMULATIVE_2.replace("2300", "1500");
+        write_session(
+            &home,
+            &format!("{META_LINE}\n{CUMULATIVE_2}\n{lower}\n{CUMULATIVE_2}\n"),
+        );
+        let outcome = scan(&home, &[]);
+        assert_eq!(
+            outcome.events.len(),
+            2,
+            "the first total and the recovery after the reset"
+        );
+        assert_eq!(outcome.events[0].input_tokens, Some(2_300));
+        assert_eq!(outcome.events[1].input_tokens, Some(800));
+        assert!(
+            outcome
+                .events
+                .iter()
+                .all(|event| event.input_tokens.is_some_and(|tokens| tokens > 0)),
+            "no event carries a negative or zero delta"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn lines_without_usage_are_skipped() {
         let home = home("skip");

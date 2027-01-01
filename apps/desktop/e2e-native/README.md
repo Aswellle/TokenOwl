@@ -61,6 +61,19 @@ Credential cleanup is scoped to the run's namespace and executed through
 cleanup helper. No real provider key is read, written, logged, or placed in a
 fixture.
 
+## OS dialogs
+
+The backup import opens the Windows open-file dialog from Rust, and the suite
+answers that real dialog: `answerFileDialog` in `native-app.ts` runs
+`windows-file-dialog.ps1`, which finds the `#32770` window owned by the test
+process, sets the file-name box with `WM_SETTEXT`, posts the Open or Cancel
+command, and only reports success once the dialog is gone. It never takes
+focus or sends keystrokes, so the desktop is left alone; a dialog owned by any
+other process is never touched. The dialog is located by window enumeration
+on purpose — as an owned top-level window it is not listed among the desktop's
+children, and UI Automation's `Invoke` on its legacy controls returns without
+closing it.
+
 ## Coverage
 
 | File | Real path exercised |
@@ -68,7 +81,7 @@ fixture.
 | `native.spec.ts` | first run/real bridge; create account, first refresh, metrics, endpoint test, key absent from DOM/SQLite |
 | `rotation.spec.ts` | validate-then-commit rotation: 401 rejection keeps the old key; verified candidate is committed and used |
 | `degraded.spec.ts` | 5xx, 429 with Retry-After, non-JSON 200 keep the last snapshot and name the failure; 401 endpoint classification |
-| `backup-diagnostics.spec.ts` | secret-free account export, delete + import preview + key re-entry, credential cleanup, diagnostics preview/export and stale token |
+| `backup-diagnostics.spec.ts` | secret-free account export, delete + import through the native file dialog (cancel, non-text file, the real backup) + key re-entry, credential cleanup, diagnostics preview/export and stale token |
 | `notifications.spec.ts` | real threshold alert generation, per-row/mark-all read state, master mute and dependent-field locking, threshold save |
 | `local-usage.spec.ts` | both Claude Code and Codex fixtures, opt-in gating, cursor resume, idempotent rescans, clear/disable, prompt text absent from SQLite |
 | `community.spec.ts` | community pack load/skip reporting, gateway account creation, mapped usage, declared endpoints (including `reset`) |

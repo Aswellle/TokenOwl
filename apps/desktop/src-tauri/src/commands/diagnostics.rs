@@ -309,6 +309,7 @@ pub async fn account_endpoint_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::CredentialStore;
     use crate::domain::state::AccountMetadata;
     use std::collections::HashMap;
 
@@ -320,7 +321,16 @@ mod tests {
             nanoid::nanoid!(6)
         ));
         std::fs::create_dir_all(&dir).expect("dir");
-        let runtime = AppRuntime::new(dir.join("tokenowl.sqlite3")).expect("runtime");
+        // Its own credential-service namespace, as the integration tests use.
+        // The store behind `AppRuntime::new` is the developer's real one, and
+        // a unit test must neither read it nor leave fixture entries in it.
+        let credentials = CredentialStore::new(format!(
+            "com.tokenowl.test.diagnostics.{}.{}",
+            std::process::id(),
+            nanoid::nanoid!(6)
+        ));
+        let runtime = AppRuntime::new_with_service(dir.join("tokenowl.sqlite3"), credentials)
+            .expect("runtime");
         (runtime, dir)
     }
 
@@ -395,6 +405,10 @@ mod tests {
         assert!(json.contains("\"endpointKinds\""));
         assert!(json.contains(env!("CARGO_PKG_VERSION")));
         assert_eq!(token.len(), 16);
+        // The fixture entries live in this test's own namespace; drop them so
+        // repeated runs do not accumulate keyring entries.
+        let _ = runtime.credentials.delete("account/secret-ref");
+        let _ = runtime.credentials.delete("transport/proxy");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -460,6 +474,29 @@ mod tests {
             .remove("generatedAt");
         assert_eq!(preview, exported);
         assert_eq!(result.bytes, written.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proxy_configured_follows_the_live_proxy_state() {
+        let (runtime, dir) = runtime("proxy-state");
+        let (direct_json, direct) = build_bundle(&runtime).expect("bundle without a proxy");
+        assert!(direct_json.contains("\"proxyConfigured\": false"));
+
+        runtime
+            .proxy_state
+            .set_custom_url(Some("http://proxy.internal:8080".to_owned()));
+        let (proxied, custom) = build_bundle(&runtime).expect("bundle with a proxy");
+        assert_ne!(
+            custom, direct,
+            "a configured proxy must change the document"
+        );
+        assert!(proxied.contains("\"proxyConfigured\": true"));
+        assert!(!proxied.contains("proxy.internal"), "proxy URL leaked");
+
+        runtime.proxy_state.set_custom_url(None);
+        let (_, cleared) = build_bundle(&runtime).expect("bundle after clearing");
+        assert_eq!(cleared, direct, "clearing the proxy restores the document");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,6 +9,15 @@ function makeBridge(overrides: Partial<DashboardBridge> = {}): DashboardBridge {
     setProxy: vi.fn(async () => undefined),
     getProxyRouting: vi.fn(async () => ({ domestic: "direct", international: "system" })),
     setProxyRouting: vi.fn(async (routing) => routing),
+    getSystemProxy: vi.fn(async () => ({
+      resolved: false,
+      active: false,
+      source: null,
+      httpEndpoint: null,
+      httpsEndpoint: null,
+      bypassRules: 0,
+      note: null,
+    })),
     lanTrustList: vi.fn(async () => []),
     lanTrustAdd: vi.fn(async () => undefined),
     lanTrustRemove: vi.fn(async () => undefined),
@@ -134,5 +143,66 @@ describe("ProxySection", () => {
 
     expect(await screen.findByText(/分流规则保存失败/)).toBeInTheDocument();
     expect(international).toHaveValue("system");
+  });
+
+  const resolved = {
+    resolved: true,
+    active: true,
+    source: "auto_config" as const,
+    httpEndpoint: "http://127.0.0.1:7897",
+    httpsEndpoint: "http://127.0.0.1:7897",
+    bypassRules: 3,
+    note: null,
+  };
+
+  it("shows what the system route uses, as the backend resolved it", async () => {
+    const bridge = makeBridge({ getSystemProxy: vi.fn(async () => resolved) });
+    render(<ProxySection bridge={bridge} />);
+
+    const line = await screen.findByText(/系统代理由自动配置脚本/);
+    expect(line).toHaveTextContent("经 http://127.0.0.1:7897 转发");
+    expect(line).toHaveTextContent("另有 3 条直连例外");
+    // The save feedback below is the panel's only status role; the system
+    // line reports changes politely instead of claiming that role too.
+    expect(line).not.toHaveAttribute("role", "status");
+    expect(line).toHaveAttribute("aria-live", "polite");
+  });
+
+  it("names why the system route is direct", async () => {
+    const bridge = makeBridge({
+      getSystemProxy: vi.fn(async () => ({
+        ...resolved,
+        active: false,
+        source: null,
+        httpEndpoint: null,
+        httpsEndpoint: null,
+        bypassRules: 0,
+        note: "script_unresolved" as const,
+      })),
+    });
+    render(<ProxySection bridge={bridge} />);
+    expect(await screen.findByText(/无法判定/)).toBeInTheDocument();
+
+    const inactive = makeBridge({
+      getSystemProxy: vi.fn(async () => ({
+        ...resolved,
+        active: false,
+        source: null,
+        httpEndpoint: null,
+        httpsEndpoint: null,
+        bypassRules: 0,
+        note: null,
+      })),
+    });
+    render(<ProxySection bridge={inactive} />);
+    expect(await screen.findByText(/系统当前未启用代理/)).toBeInTheDocument();
+  });
+
+  it("stays silent where the backend leaves the system proxy to the HTTP library", async () => {
+    const bridge = makeBridge();
+    render(<ProxySection bridge={bridge} />);
+    const line = await screen.findByText(/正在读取系统代理设置/);
+    expect(line).toHaveClass("proxy__system");
+    expect(screen.queryByText(/系统当前未启用代理/)).not.toBeInTheDocument();
   });
 });

@@ -28,6 +28,7 @@ import type {
   NotificationViewModel,
   ProviderMatrixRowViewModel,
   ProxyRouting,
+  SystemProxyView,
   RefreshSettings,
   UpdateInfo,
   UsageWindowsViewModel,
@@ -150,6 +151,7 @@ export const tauriBridge: DashboardBridge = {  listAccounts: () => invoke<Accoun
       domestic: settings.domestic,
       international: settings.international,
     }),
+  getSystemProxy: () => invoke<SystemProxyView>("proxy_system_get"),
   localUsageSources: () => invoke<LocalUsageSourceView>("local_usage_sources_get"),
   setLocalUsageSource: (sourceId: string, enabled: boolean) =>
     invoke<void>("local_usage_source_set", { sourceId, enabled }),

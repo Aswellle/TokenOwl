@@ -384,3 +384,50 @@ Skills 与工具：读取并遵循 `security-audit`、`code-review-skill`、`fro
 | `pnpm build` | 成功 |
 | `pnpm e2e`（预览） | **139 passed**（12.1 min） |
 | `pnpm e2e:native`（真实二进制） | **14 passed**（2.7 min） |
+
+## 17. 供应商事实核对：SiliconFlow 余额端点停服（2027-01-02）
+
+### 问题
+
+`providers/builtin/siliconflow.yaml` 把 `/user/info` 声明为余额端点并映射三组余额字段，等级 L3。该接口已于 2026-08-14 停止服务：此后每一次刷新都在请求一个不存在的端点，余额指标持续失败，而 README 与供应商选择器仍把它列为 L3。内置供应商的端点在建号时从清单拷贝进 SQLite 的 `config_json`，所以只改清单修不好已经创建的账户——它们每次刷新仍会请求旧端点。
+
+### 官方信源核实（2027-01-02）
+
+| 供应商 | 信源 | 结论 | 置信度 |
+|---|---|---|---|
+| SiliconFlow | <https://docs.siliconflow.cn/docs/release-notes/overview> | 2026.08.11 公告「【接口服务调整】/user/info 接口将停止服务」：该接口于 2026-08-14 正式停止服务，账户层面的替代 API「将适时提供…另行通知」。逐条核对此后至 2026.12.28 的 21 条公告，没有替代接口上线 | Observed（公告原文） |
+| DeepSeek | <https://api-docs.deepseek.com/api/get-user-balance/> | `GET /user/balance` 返回 `balance_infos[]` 的 `currency` / `total_balance` / `granted_balance` / `topped_up_balance`，与清单的余额端点一致 | Observed；无改动 |
+| Kimi | <https://platform.kimi.com/docs/api/balance> | `GET /v1/users/me/balance` 返回 `data.available_balance`、`data.voucher_balance`、`data.cash_balance`，与清单的余额映射及两项指标一致 | Observed；无改动 |
+| OpenRouter | 清单的用量端点为 `/key` | 当日未取到该端点的参考页（文档站请求超时，`llms.txt` 索引中也没有对应条目）；清单未改动 | **Not verified**（沿用 2026-11-01 的核对记录） |
+
+以上均为文档核对，没有用真实密钥请求任何供应商。
+
+### 处理
+
+| 层 | 处理 | 验证 |
+|---|---|---|
+| 清单 | `siliconflow.yaml` 移除 `balance` 端点与整个 `mapping` 块；等级 L3→L2；`targetWindows` 改为 `provider-defined`。模型探测（`/models`）成为该供应商刷新的全部答案，与其它仅模型目录的供应商一致 | `siliconflow_declares_no_retired_balance_surface`；`matrix_lists_full_catalog_with_implemented_levels`；`embedded_manifest_capability_matches_matrix` |
+| 已有账户 | 新增迁移 0009：`siliconflow:*` 且 `balanceEndpoint` 仍为 `/user/info` 的行，移除 `balanceEndpoint` 与读取它的 `fieldMappings`，`capabilities.balance` 置假。其它供应商、其它端点值与非 JSON 的行一律不动，重复执行不改变任何行 | `retiring_the_siliconflow_balance_endpoint_rewrites_only_affected_rows`（按真实升级路径从版本 8 升到当前） |
+| 不再发请求 | OpenAI 兼容适配器的端点列表由持久化配置生成，`balanceEndpoint` 缺失即不产生余额请求（`providers/builtin/openai.rs` 的 `probe_endpoints` 与刷新路径） | Code-confirmed |
+| 历史数据 | 余额历史点保留（只按 182 天保留期裁剪）；老账户迁移后的下一次成功刷新把快照集换成模型探测结果（`storage/mod.rs` 每次刷新替换该账户的快照） | Code-confirmed |
+| README | 供应商表由 `tests/readme_sync.rs` 再生成：等级分布 L1×5、L2×23、L3×3，SiliconFlow 行为「L2 / 模型 / 未声明 / 已覆盖」 | `readme_provider_table_matches_the_manifests` |
+| 前端 | 预览夹具 `src/lib/mock.ts` 的 SiliconFlow 档案改为 L2、仅模型端点。界面沿用既有的 L1/L2 说明（「该供应商未公开密钥级额度查询接口……这不是故障」） | `pnpm test` |
+| 文档 | `AGENTS.md`「Capability levels」补充端点退役规则（清单降级 + 老账户迁移，不为保等级保留失效端点）；`e2e/SCENARIOS.md` §11 | — |
+
+### 仍未闭合的验证边界
+
+- **没有在真实 SiliconFlow 账户上观察停服后的响应**：本机没有用真实密钥请求 `/user/info`，停服事实取自官方公告。迁移后老账户不再请求该端点，所以不再依赖它的实际行为。
+- **替代接口**：官方称「另行通知」。若日后上线账户级替代 API，再按官方文档恢复 L3 余额面并同样为老账户补迁移。
+- **`descriptor_json`**：建号时写入、从不读取，迁移未改动它；其中的余额能力标记是陈旧数据但不参与任何判断。
+
+### 验证（2027-01-02，Windows 11）
+
+| 门禁 | 结果 |
+|---|---|
+| `cargo +1.100.0 clippy --all-targets --all-features -- -D warnings` | 0 错误 |
+| `cargo +1.100.0 fmt --all -- --check` | 干净 |
+| `cargo test -j 2 -- --test-threads=1` | 单元 **495 passed**；集成 **68 passed / 1 ignored**（忽略项为 §16 的手动真实验证） |
+| `pnpm typecheck` | 0 错误 |
+| `pnpm test` | **239 passed / 30 files**（单独运行）。与 cargo 编译并行的那一次有 7 个工作进程启动超时（`Timeout waiting for worker to respond`），对应 7 个文件未执行、152 passed——属机器负载，不是断言失败；随后单独重跑即得上表结果 |
+
+Rust 套件以串行测试线程取结果：默认并行执行时，`tests/models_probe.rs` 与 `tests/reset_endpoint.rs` 的凭据夹具在多线程并发写入 Windows 凭据管理器时行为不稳定（刚写入的条目读不到、删除被静默丢失），这是既有的测试夹具缺陷，与本次改动无关，另行修复并记录于 §18。

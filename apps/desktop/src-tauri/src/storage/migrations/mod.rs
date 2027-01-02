@@ -62,6 +62,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "clear_private_request_account_refs",
         sql: include_str!("0008_clear_private_request_account_refs.sql"),
     },
+    Migration {
+        version: 9,
+        name: "retire_siliconflow_balance_endpoint",
+        sql: include_str!("0009_retire_siliconflow_balance_endpoint.sql"),
+    },
 ];
 
 pub const SCHEMA_VERSION: i32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -488,6 +493,135 @@ mod tests {
             .query_row("SELECT id FROM legacy LIMIT 1", [], |row| row.get(0))
             .expect("backup holds the pre-migration data");
         assert_eq!(legacy, 7);
+        cleanup(&path);
+    }
+
+    /// Seeds a `providers` row exactly as the app serializes an account's
+    /// config and returns the stored JSON.
+    fn provider_row(
+        connection: &Connection,
+        id: &str,
+        configure: impl FnOnce(&mut crate::domain::provider::OpenAiCompatibleConfig),
+    ) -> String {
+        use crate::domain::provider::OpenAiCompatibleConfig;
+        let mut config = OpenAiCompatibleConfig::new(id, "Provider", "https://provider.example/v1");
+        configure(&mut config);
+        let config_json = serde_json::to_string(&config).expect("config serializes");
+        let descriptor_json = serde_json::to_string(&config.descriptor()).expect("descriptor");
+        connection
+            .execute(
+                "INSERT INTO providers (id, config_json, descriptor_json, updated_at)
+                 VALUES (?1, ?2, ?3, 0)",
+                params![id, config_json, descriptor_json],
+            )
+            .expect("seed provider row");
+        config_json
+    }
+
+    fn stored_config(connection: &Connection, id: &str) -> String {
+        connection
+            .query_row(
+                "SELECT config_json FROM providers WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .expect("provider row")
+    }
+
+    /// `SiliconFlow` retired `/user/info` on 2026-08-14. Accounts created while
+    /// the manifest still declared it keep the endpoint in `config_json`, so
+    /// the retirement migration removes it — and only it — from exactly those
+    /// rows: another provider, another endpoint value and a corrupt row all
+    /// stay byte-for-byte as they were, and a second pass changes nothing.
+    #[test]
+    fn retiring_the_siliconflow_balance_endpoint_rewrites_only_affected_rows() {
+        use crate::domain::provider::{FieldMapping, FieldMappings};
+        let path = temp_db_path("siliconflow");
+        let connection = Connection::open(&path).expect("open");
+        // Start from the schema before the retirement migration so this run
+        // exercises it the way a real upgrade does.
+        apply_migrations_with(&connection, None, &MIGRATIONS[..8]).expect("migrate to version 8");
+
+        let retired = provider_row(&connection, "siliconflow:account-retired", |config| {
+            config.balance_endpoint = Some("/user/info".to_owned());
+            config.field_mappings = Some(FieldMappings {
+                balance: Some(FieldMapping {
+                    value: "data.totalBalance".to_owned(),
+                    unit: Some("currency".to_owned()),
+                    currency: Some("CNY".to_owned()),
+                    role: Some("remaining".to_owned()),
+                    name: None,
+                }),
+                usage: None,
+                metrics: Vec::new(),
+                reset: None,
+            });
+            config.capabilities.balance = true;
+        });
+        let other_endpoint = provider_row(&connection, "siliconflow:account-custom", |config| {
+            config.balance_endpoint = Some("/some/other".to_owned());
+            config.capabilities.balance = true;
+        });
+        let other_provider = provider_row(&connection, "deepseek:account-keep", |config| {
+            config.balance_endpoint = Some("/user/balance".to_owned());
+            config.capabilities.balance = true;
+        });
+        connection
+            .execute(
+                "INSERT INTO providers (id, config_json, descriptor_json, updated_at)
+                 VALUES ('siliconflow:account-corrupt', 'not json', '{}', 0)",
+                [],
+            )
+            .expect("seed corrupt row");
+
+        apply_migrations_with(&connection, Some(&path), MIGRATIONS).expect("upgrade");
+
+        assert_eq!(user_version(&connection), SCHEMA_VERSION);
+        assert!(
+            backup_path(&path).exists(),
+            "an upgrade over user rows backs up first"
+        );
+
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&stored_config(&connection, "siliconflow:account-retired"))
+                .expect("migrated config is JSON");
+        let mut expected: serde_json::Value =
+            serde_json::from_str(&retired).expect("seeded config is JSON");
+        let object = expected.as_object_mut().expect("object");
+        object.remove("balanceEndpoint");
+        object.remove("fieldMappings");
+        expected["capabilities"]["balance"] = serde_json::Value::Bool(false);
+        assert_eq!(
+            rewritten, expected,
+            "only the endpoint, its mappings and the balance flag change"
+        );
+        assert_eq!(rewritten["modelsEndpoint"], "/models");
+        assert_eq!(rewritten["baseUrl"], "https://provider.example/v1");
+
+        assert_eq!(
+            stored_config(&connection, "siliconflow:account-custom"),
+            other_endpoint,
+            "an endpoint that is not the retired path is left alone"
+        );
+        assert_eq!(
+            stored_config(&connection, "deepseek:account-keep"),
+            other_provider,
+            "another provider's balance endpoint is left alone"
+        );
+        assert_eq!(
+            stored_config(&connection, "siliconflow:account-corrupt"),
+            "not json",
+            "a corrupt row is skipped, not failed on"
+        );
+
+        let changed = connection
+            .execute(
+                include_str!("0009_retire_siliconflow_balance_endpoint.sql"),
+                [],
+            )
+            .expect("re-run the statement");
+        assert_eq!(changed, 0, "the migration is idempotent");
+        drop(connection);
         cleanup(&path);
     }
 }

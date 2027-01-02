@@ -873,8 +873,8 @@ pub struct FieldMappings {
     pub usage: Option<FieldMapping>,
     /// Additional named value mappings read from the SAME response — for
     /// providers that report several account figures at once (`DeepSeek`'s
-    /// granted/topped-up split, `SiliconFlow`'s balance/charge/total). Each
-    /// entry becomes its own snapshot labeled by `name`.
+    /// granted/topped-up split, `Kimi`'s voucher/cash balance). Each entry
+    /// becomes its own snapshot labeled by `name`.
     #[serde(default)]
     pub metrics: Vec<FieldMapping>,
     /// Mapping for a dedicated reset endpoint: where the window-reset

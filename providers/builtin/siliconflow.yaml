@@ -10,31 +10,18 @@ baseUrl: https://api.siliconflow.cn/v1
 apiKeyHeader: Authorization
 endpoints:
   models: /models
-  balance: /user/info
-mapping:
-  balance:
-    value: data.totalBalance
-    unit: currency
-    currency: CNY
-    role: remaining
-  metrics:
-    - name: 充值余额
-      value: data.chargeBalance
-      unit: currency
-      currency: CNY
-      role: remaining
-    - name: 赠送余额
-      value: data.balance
-      unit: currency
-      currency: CNY
-      role: remaining
 apiFormat: openai-compatible
 network:
   timeoutMs: 15000
   followRedirects: false
 capability:
-  level: L3
+  # `/user/info` served the account balances until SiliconFlow retired it on
+  # 2026-08-14 (release note of 2026-08-11); no replacement account API has
+  # been announced since. The balance endpoint and its mappings are gone, so
+  # the models probe is the whole refresh answer and the level is L2. Restore
+  # an L3 balance surface only when an official replacement endpoint exists.
+  level: L2
   accountTypes: [api]
   quotaUnits: [currency, token]
-  targetWindows: [balance, usage]
+  targetWindows: [provider-defined]
   priority: P1

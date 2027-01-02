@@ -89,7 +89,7 @@ TokenOwl 是一个小小的桌面伴侣，它回答一个问题 —— 而且**�
 ## 支持的供应商
 
 <!-- providers:begin -->
-31 个内置清单横跨三种请求协议，按各家 API 实际暴露的能力分级 （本表由 `providers/builtin/*.yaml` 生成；表格与清单漂移会让 `cargo test` 失败。等级分布：L1×5，L2×22，L3×4。能力等级：L1 已接入无已验证额度；L2 连接/模型目录探测；L3 用量或余额；L4 额度 + 用量 + 重置全量且经测试验证。「API 核验」记录一次真实端点核验的日期，未声明表示尚未完成真实 API 核验，不代表不可用；「契约覆盖」表示该清单由 conformance suite 在每次 CI 中校验结构、端点与能力等级）：
+31 个内置清单横跨三种请求协议，按各家 API 实际暴露的能力分级 （本表由 `providers/builtin/*.yaml` 生成；表格与清单漂移会让 `cargo test` 失败。等级分布：L1×5，L2×23，L3×3。能力等级：L1 已接入无已验证额度；L2 连接/模型目录探测；L3 用量或余额；L4 额度 + 用量 + 重置全量且经测试验证。「API 核验」记录一次真实端点核验的日期，未声明表示尚未完成真实 API 核验，不代表不可用；「契约覆盖」表示该清单由 conformance suite 在每次 CI 中校验结构、端点与能力等级）：
 
 | 供应商 | 请求协议 | 等级 | 端点 | API 核验 | 契约覆盖 |
 |---|---|---|---|---|---|
@@ -108,7 +108,7 @@ TokenOwl 是一个小小的桌面伴侣，它回答一个问题 —— 而且**�
 | Mistral (mistral) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |
 | Groq (groq) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |
 | xAI (xai) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |
-| SiliconFlow (siliconflow) | `openai-compatible` | L3 | 模型、余额 | 未声明 | 已覆盖 |
+| SiliconFlow (siliconflow) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |
 | StepFun (stepfun) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |
 | Baichuan (baichuan) | `openai-compatible` | L1 | — | 未声明 | 已覆盖 |
 | 01.AI (01ai) | `openai-compatible` | L2 | 模型 | 未声明 | 已覆盖 |

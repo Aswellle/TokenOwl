@@ -317,3 +317,20 @@ F16 压力提示 `未上报窗口额度`。新增 e2e `?scenario=balance-only`�
 - 托盘菜单点击、物理全局热键、OS 通知横幅渲染、更新器真实下载/安装、多显示器仍未自动化；沿用 AGENTS.md 手动清单。
 - Codex 解析器仍未经真实安装核验（本轮用两份 rollout fixture 覆盖增量/差分路径，UI 保持“尚未核验”标注）。
 - 实机套件依赖 GUI 会话，不进入 CI；CI 仍以 B 层 142 用例 + Rust/单测为门禁。
+
+## 11. 2027-01 供应商事实修正：SiliconFlow 余额端点停服
+
+**官方信源核实**（2027-01-02 抓取 <https://docs.siliconflow.cn/docs/release-notes/overview>）：2026.08.11 公告「【接口服务调整】/user/info 接口将停止服务」——该接口于 2026-08-14（周五）正式停止服务，账户层面的替代 API「将适时提供…另行通知」；此后至 2026.12.28 的 21 条公告里没有任何替代接口上线。§8.8 当年核对的 `/user/info` 余额映射自此失效。
+
+**处置**：
+
+| 层 | 改动 | 验证 |
+|---|---|---|
+| 清单 | `providers/builtin/siliconflow.yaml` 移除 `balance` 端点与全部余额映射；等级 L3→L2；`targetWindows` 改为 `provider-defined` | `siliconflow_declares_no_retired_balance_surface`；`embedded_manifest_capability_matches_matrix`（声明等级 = 钳制后等级） |
+| README | 供应商表由 `tests/readme_sync.rs` 再生成 | `readme_provider_table_matches_the_manifests` |
+| 已有账户 | 内置供应商的端点在建号时拷贝进 SQLite 的 `config_json`，清单降级不影响老账户。迁移 0009 把 `siliconflow:*` 行里仍指向 `/user/info` 的 `balanceEndpoint` 与 `fieldMappings` 移除、`capabilities.balance` 置假；其它供应商、其它端点值一律不动 | `storage::migrations` 回归测试 |
+| 前端 mock | 预览夹具同步为 L2、仅模型端点 | Vitest |
+
+界面沿用既有的 L1/L2 说明（「该供应商未公开密钥级额度查询接口：连接后仪表盘不会出现额度数据，这不是故障。」）。余额历史点保留为历史数据；老账户迁移后的下一次成功刷新把快照集换成模型探测结果。
+
+**边界**：没有在真实 SiliconFlow 账户上观察停服后的实际 HTTP 响应；迁移后老账户不再请求该端点，所以不再依赖它。

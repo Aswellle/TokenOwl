@@ -535,6 +535,10 @@ mod tests {
         assert_eq!(level_of("gemini"), "L2");
         assert_eq!(level_of("deepseek"), "L3");
         assert_eq!(level_of("minimax"), "L2");
+        // SiliconFlow retired `/user/info` (its only account endpoint) on
+        // 2026-08-14 and published no replacement; the models probe is all
+        // that is executable, so L2 is the honest level.
+        assert_eq!(level_of("siliconflow"), "L2");
         let planned = rows
             .iter()
             .find(|row| row.id == "custom-openai")
@@ -603,5 +607,31 @@ mod tests {
             "generic.openai_compatible:account-1"
         ));
         assert!(!is_builtin_provider_id("acme:account-1"));
+    }
+
+    /// `SiliconFlow` retired `/user/info` on 2026-08-14 with no replacement
+    /// account API. The manifest must not declare it again — neither the
+    /// endpoint, nor the mappings that read it, nor a level the remaining
+    /// models probe cannot deliver.
+    #[test]
+    fn siliconflow_declares_no_retired_balance_surface() {
+        let (_, yaml) = BUILTIN_MANIFESTS
+            .iter()
+            .find(|(id, _)| *id == "siliconflow")
+            .expect("siliconflow manifest");
+        let manifest = crate::providers::manifest::ProviderManifest::from_yaml(yaml)
+            .expect("embedded manifest parses");
+        assert_eq!(manifest.endpoints.balance, None);
+        assert!(manifest.mapping.is_none());
+        assert_eq!(manifest.effective_capability_level().as_deref(), Some("L2"));
+        let config = manifest.to_config();
+        assert_eq!(config.balance_endpoint, None);
+        assert!(config.field_mappings.is_none());
+        assert!(!config.capabilities.balance);
+        assert_eq!(
+            config.models_endpoint.as_deref(),
+            Some("/models"),
+            "the models probe remains the refresh answer"
+        );
     }
 }

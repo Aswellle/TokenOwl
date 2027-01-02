@@ -937,9 +937,10 @@ export function createMockBridge(): DashboardBridge {
         profile("xai", "xAI", "https://api.x.ai/v1", "L2", {
           models: "/v1/models",
         }),
-        profile("siliconflow", "SiliconFlow", "https://api.siliconflow.cn/v1", "L3", {
+        // `/user/info` was retired on 2026-08-14 with no replacement: the
+        // models probe is the whole surface, as in the shipped manifest.
+        profile("siliconflow", "SiliconFlow", "https://api.siliconflow.cn/v1", "L2", {
           models: "/models",
-          balance: "/user/info",
         }),
         profile("stepfun", "StepFun", "https://api.stepfun.com/v1", "L2", {
           models: "/models",
